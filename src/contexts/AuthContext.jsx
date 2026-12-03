@@ -18,12 +18,14 @@ export function getDashboardPath(role) {
 
 export function AuthProvider({ children }) {
   const [currentUser, setCurrentUser] = useState(null);
+  const [token, setToken] = useState(() => authAPI.getToken());
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
   const refreshProfile = useCallback(async () => {
-    const token = authAPI.getToken();
-    if (!token) {
+    const activeToken = authAPI.getToken();
+    setToken(activeToken);
+    if (!activeToken) {
       setCurrentUser(null);
       return null;
     }
@@ -33,6 +35,7 @@ export function AuthProvider({ children }) {
       return res.data;
     } catch {
       authAPI.logout();
+      setToken(null);
       setCurrentUser(null);
       return null;
     }
@@ -53,6 +56,7 @@ export function AuthProvider({ children }) {
   const login = async (email, password) => {
     try {
       const res = await authAPI.login({ email, password });
+      setToken(authAPI.getToken());
       const user = res.data?.user || (await refreshProfile());
       setCurrentUser(user);
       return { ok: true, user };
@@ -79,6 +83,7 @@ export function AuthProvider({ children }) {
   const verifyEmail = async (email, otp) => {
     try {
       const res = await authAPI.verifyEmail({ email, otp });
+      setToken(authAPI.getToken());
       const user = res.data?.user || (await refreshProfile());
       setCurrentUser(user);
       return { ok: true, user };
@@ -117,6 +122,7 @@ export function AuthProvider({ children }) {
 
   const logout = () => {
     authAPI.logout();
+    setToken(null);
     setCurrentUser(null);
     navigate("/login");
   };
@@ -126,7 +132,7 @@ export function AuthProvider({ children }) {
       value={{
         currentUser,
         loading,
-        token: authAPI.getToken(),
+        token,
         login,
         logout,
         register,

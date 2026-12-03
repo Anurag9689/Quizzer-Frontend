@@ -58,19 +58,23 @@ export default function HostQuizRoom() {
     const channelCode = quizEvent?.channel_code;
     if (!channelCode || !token || quizEvent?.status === "completed") return;
 
+    let disposed = false;
     const ws = new WebSocket(buildQuizWsUrl(channelCode, token));
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (disposed || wsRef.current !== ws) return;
       setWsConnected(true);
       ws.send(JSON.stringify({ type: "get_clients", payload: {} }));
     };
 
     ws.onclose = () => {
+      if (disposed || wsRef.current !== ws) return;
       setWsConnected(false);
     };
 
     ws.onmessage = (evt) => {
+      if (disposed || wsRef.current !== ws) return;
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === "error") {
@@ -107,8 +111,13 @@ export default function HostQuizRoom() {
     };
 
     return () => {
-      ws.close();
-      wsRef.current = null;
+      disposed = true;
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+      }
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
     };
   }, [quizEvent?.channel_code, quizEvent?.status, token, id, navigate]);
 

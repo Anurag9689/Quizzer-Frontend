@@ -12,7 +12,7 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY);
+  const token = sessionStorage.getItem(TOKEN_KEY);
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -33,9 +33,10 @@ export const getErrorMessage = (error, fallback = "Something went wrong") => {
 
 export const setAuthToken = (token) => {
   if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
+    sessionStorage.setItem(TOKEN_KEY, token);
     api.defaults.headers.common.Authorization = `Bearer ${token}`;
   } else {
+    sessionStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(TOKEN_KEY);
     delete api.defaults.headers.common.Authorization;
   }
@@ -64,7 +65,7 @@ export const authAPI = {
   changePassword: (payload) => api.post("/change-password", payload),
   getProfile: () => api.get("/user/profile"),
   updateProfile: (payload) => api.patch("/user/profile", payload),
-  getToken: () => localStorage.getItem(TOKEN_KEY),
+  getToken: () => sessionStorage.getItem(TOKEN_KEY),
 };
 
 export const quizAPI = {

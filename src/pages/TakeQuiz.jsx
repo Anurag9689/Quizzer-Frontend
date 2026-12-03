@@ -112,18 +112,22 @@ export default function TakeQuiz() {
       return;
     }
 
+    let disposed = false;
     const ws = new WebSocket(buildQuizWsUrl(channelCode, token));
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (disposed || wsRef.current !== ws) return;
       setWsConnected(true);
     };
 
     ws.onclose = () => {
+      if (disposed || wsRef.current !== ws) return;
       setWsConnected(false);
     };
 
     ws.onmessage = (evt) => {
+      if (disposed || wsRef.current !== ws) return;
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === "error") {
@@ -164,6 +168,10 @@ export default function TakeQuiz() {
     };
 
     return () => {
+      disposed = true;
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+      }
       if (numericTimerRef.current) clearTimeout(numericTimerRef.current);
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
         ws.close();
