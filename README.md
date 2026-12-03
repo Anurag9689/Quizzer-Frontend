@@ -1,45 +1,66 @@
 # Quizzer Frontend
 
-React + Vite frontend for **Quizzer**, a real-time online quiz platform supporting **Admin**, **Teacher**, and **Student** roles.
+React + Vite frontend for **Quizzer**, a full-stack real-time quiz platform with dedicated experiences for **Students**, **Teachers**, and **Administrators**.
 
-- **Companion Backend:** [Quizzer-Backend](https://github.com/Anurag9689/Quizzer-Backend) (Go HTTP API + WebSocket server)
+- **Companion Backend:** `Quizzer-Backend` (Go REST API + Gorilla WebSocket server)
 
-> **Project status:** Work in Progress. The landing page, layout shell, `AuthContext`, Axios interceptors, and API service definitions (`authAPI`, `adminAPI`, `teacherAPI`, `studentAPI`) are scaffolded; authentication pages, role dashboards, and real-time quiz participation views are planned next.
+## Features
+
+- **Authentication & Account Management:** Registration with role selection (`student`, `teacher`, or `admin` with admin key), email OTP verification, login with automatic redirect restoration, OTP password recovery, and user profile management (`/profile`).
+- **Teacher Studio & Live Hosting:**
+  - Interactive **Quiz Builder** supporting Single Choice (`mcq`), Multiple Choice (`msq`), Numeric (`numeric`) questions, custom per-question points, duration configuration, and one-click sample quiz loading.
+  - **Live Host Room** with shareable channel code + QR code (`qrcode.react`), real-time connected student list, live answer feed/progress counter, participant removal, synchronized countdown timer, and one-click start/end controls.
+  - **Results & Analytics Dashboard** powered by `recharts` (leaderboard bar chart + per-question accuracy breakdown) and client-side CSV export.
+- **Student Experience:**
+  - **Student Dashboard** with quick channel-code entry, completion/average/best stats, and historical attempt leaderboards.
+  - **Room Lobby & Live Quiz Player** via native WebSockets (`/ws`) featuring automatic state recovery on refresh, synchronized countdown clock, question navigator pills, instant `answer_ack` save indicators, debounced numeric saving, and live final leaderboard reveals.
+- **Admin Console:** Tabbed management across **Users**, **Quiz Events**, and **Event Results**, including search filtering, user creation/role editing, score overrides, soft-deletion, and one-click restore (`deleted_at: null`).
 
 ## Tech Stack
 
 - **Core:** React 18, Vite 6, React Router 6
-- **Styling & UI:** Tailwind CSS, Radix UI / shadcn UI (`components.json`), Lucide React, Sonner
-- **Data & Forms:** Axios, TanStack React Query, React Hook Form, Zod
-- **Realtime:** `socket.io-client`
+- **Styling & UI:** Tailwind CSS, Lucide React icons, Sonner toast notifications
+- **HTTP, Charts & QR:** Axios, Recharts, `qrcode.react`
+- **Realtime:** Native browser WebSockets connected to `Quizzer-Backend`
+
+## Application Routes
+
+| Route | Access | Page |
+|---|---|---|
+| `/` | Public | Landing & platform overview (`Home`) |
+| `/login`, `/register`, `/verify`, `/forgot-password` | Public | Authentication & OTP workflows |
+| `/profile` | Authenticated | Profile settings & password update |
+| `/teacher/dashboard` | Teacher, Admin | Hosted quizzes overview |
+| `/teacher/create-quiz` | Teacher, Admin | Interactive quiz builder |
+| `/teacher/quiz/:id/host` | Teacher, Admin | Live quiz lobby, QR invite, timer & kick controls |
+| `/quiz/:id/results`, `/teacher/quiz/:id/results` | Authenticated | Ranked leaderboard, charts & CSV export |
+| `/student/dashboard` | Student, Teacher, Admin | Quick join & past attempt history |
+| `/student/join` | Student, Teacher, Admin | Channel code / QR entry flow |
+| `/student/quiz/:channelCode` | Student, Teacher, Admin | Waiting lobby, live quiz player & final score reveal |
+| `/admin/dashboard` | Admin | Users, quiz events & results CRUD console |
 
 ## Repository Layout
 
 ```text
 quizzer/
-├── .env.example            # Frontend API & WebSocket URL template
+├── .env.example            # Frontend API & WebSocket base URL template
 ├── .gitignore
 ├── README.md
-├── components.json         # shadcn/ui configuration
 ├── eslint.config.js
 ├── index.html
 ├── jsconfig.json           # `@/*` -> `src/*` path alias
 ├── package.json
-├── postcss.config.js
 ├── tailwind.config.js
 ├── vite.config.js
-├── public/
 └── src/
-    ├── App.jsx             # Router & AuthProvider shell
+    ├── App.jsx             # Router, AuthProvider, and Toaster setup
     ├── main.jsx
-    ├── assets/             # Fonts, branding logo, flow diagram, SVGs
-    ├── components/         # Layout (Header, Footer) and UI primitives (Button)
-    ├── contexts/           # AuthContext (session, login, register, reset helpers)
-    ├── hooks/              # Toast hook (use-toast)
-    ├── lib/                # Axios instance & Tailwind class helper (cn)
-    ├── pages/              # Landing page (Home.jsx)
-    ├── services/           # REST API wrappers (authAPI, adminAPI, teacherAPI, studentAPI)
-    └── utils/              # API error formatting & logging (handleApiError)
+    ├── components/         # Layout (Header, Footer, PageShell), ProtectedRoute & UI primitives
+    ├── contexts/           # AuthContext (session bootstrap, login/register/profile helpers)
+    ├── hooks/              # Toast wrapper hook
+    ├── lib/                # Axios client, WebSocket URL builder, Tailwind helper
+    ├── pages/              # Auth, Teacher, Student, Shared Results & Admin pages
+    └── services/           # authAPI, quizAPI, adminAPI wrappers
 ```
 
 ## Getting Started
@@ -47,7 +68,7 @@ quizzer/
 ### Prerequisites
 
 - Node.js 18+ and npm
-- A running [Quizzer-Backend](https://github.com/Anurag9689/Quizzer-Backend) server (default port `8080`)
+- Running `Quizzer-Backend` server (default `http://localhost:8080`)
 
 ### Setup
 
@@ -63,38 +84,24 @@ quizzer/
    cp .env.example .env.development
    ```
 
-   Update `.env.development` if your backend is hosted elsewhere.
-
-3. **Run the development server:**
+3. **Start the development server:**
 
    ```bash
    npm run dev
    ```
 
-### Available Scripts
+### Scripts
 
 | Command | Description |
 |---|---|
-| `npm run dev` | Start Vite development server with HMR |
+| `npm run dev` | Start Vite development server |
 | `npm run build` | Build production bundle into `dist/` |
-| `npm run lint` | Run ESLint across the project |
-| `npm run preview` | Preview the production build locally |
+| `npm run lint` | Run ESLint across all source files |
+| `npm run preview` | Preview the built production bundle locally |
 
 ## Environment Variables (`.env.example`)
 
 | Variable | Default | Description |
 |---|---|---|
 | `VITE_API_URL` | `http://localhost:8080/` | Base HTTP URL for REST API calls |
-| `VITE_WEBSOCKET_URL` | `ws://localhost:8080/` | Base WebSocket URL for real-time quiz sessions |
-
-## API Client Overview (`src/services/api.js`)
-
-- **`authAPI`:** `register`, `login`, `logout`, `verifyEmail`, `forgotPassword`, `changePassword`, `getProfile`, `getToken`
-- **`adminAPI`:** CRUD wrappers for `/user/*`, `/user-detail/*`, `/quiz-event/*`, and `/event-result/*`
-- **`teacherAPI`:** `/teacher/quiz-events`, `/teacher/quiz-event/create`, `/teacher/quiz-event/{quizEventId}/analytics`
-- **`studentAPI`:** `/student/quiz-events`, `/student/quiz-event/join`, `/student/quiz-event/{quizEventId}/submit`, `/student/results`
-
-## Local Development & Security Notes
-
-- All `.env` / `.env.*` files (except `.env.example`), `node_modules`, and `dist/` are excluded from Git via `.gitignore`.
-- `src/services/api.js` reads/writes the auth token in `sessionStorage`, while `src/lib/axios.js` reads from `localStorage` — consolidate token storage and complete auth routes as part of ongoing frontend/backend integration.
+| `VITE_WEBSOCKET_URL` | `ws://localhost:8080/` | Base WebSocket URL for live quiz rooms |

@@ -1,107 +1,153 @@
-import { useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '@/contexts/AuthContext';
-import Button from '@/components/ui/Button';
-import { Header, Footer } from '@/components/layout';
+import { Link } from "react-router-dom";
+import { ArrowRight, BarChart3, QrCode, ShieldCheck, Timer, Trophy, Users } from "lucide-react";
+import { getDashboardPath, useAuth } from "@/contexts/AuthContext";
+import PageShell from "@/components/layout/PageShell";
+import Button from "@/components/ui/Button";
+import { Card, CardBody } from "@/components/ui/Card";
+import quizzerFlow from "@/assets/images/quizzer_flow.png";
+
+const features = [
+  {
+    icon: Timer,
+    title: "Live Synchronized Quizzes",
+    desc: "Teachers control room lobbies, start countdown timers for all students simultaneously, and receive real-time answer updates over WebSockets.",
+  },
+  {
+    icon: QrCode,
+    title: "Instant QR & Code Joining",
+    desc: "Every quiz gets a shareable channel code and scannable QR code so students can jump into the lobby in seconds.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "Role-Based Access",
+    desc: "Dedicated workflows for Admins, Teachers, and Students—with server-side answer sanitization so solutions never leak mid-quiz.",
+  },
+  {
+    icon: BarChart3,
+    title: "MCQ, MSQ & Numeric Auto-Grading",
+    desc: "Supports single-choice, multi-select, and numeric questions with instant evaluation, per-question accuracy, and timing analytics.",
+  },
+  {
+    icon: Trophy,
+    title: "Live Leaderboards & CSV Export",
+    desc: "Ranked scoreboards publish automatically when a quiz ends or timer expires, complete with score charts and CSV export.",
+  },
+  {
+    icon: Users,
+    title: "Active Room Moderation",
+    desc: "Hosts see connected participants in real time and can remove unauthorized users before or during a live quiz session.",
+  },
+];
 
 export default function Home() {
   const { currentUser } = useAuth();
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    if (currentUser) {
-      navigate(`/${currentUser.role}/dashboard`);
-    }
-  }, [currentUser, navigate]);
 
   return (
-    <div className="flex flex-col min-h-screen bg-gray-50">
-      <Header />
-      
-      <main className="flex-1 px-4 py-6 max-w-md mx-auto w-full">
-        {/* Hero Section */}
-        <section className="text-center mb-10">
-          <div className="mb-8">
-            <h1 className="text-3xl font-bold text-gray-900 mb-4">
-              Test Your Knowledge in Real-Time
-            </h1>
-            <p className="text-gray-600">
-              Join exciting quiz competitions or create your own with Quizzer
-            </p>
+    <PageShell>
+      {/* Hero */}
+      <section className="grid items-center gap-10 py-6 lg:grid-cols-2 lg:py-12">
+        <div className="space-y-6">
+          <div className="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+            Real-Time Classroom & Competition Platform
           </div>
-          
-          <div className="flex flex-col space-y-4">
-            <Button
-              variant="primary"
-              onClick={() => navigate('/login')}
-              fullWidth
-            >
-              Login
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => navigate('/register')}
-              fullWidth
-            >
-              Register
-            </Button>
+          <h1 className="text-4xl font-extrabold tracking-tight text-slate-900 sm:text-5xl">
+            Run interactive live quizzes with{" "}
+            <span className="text-indigo-600">instant analytics</span>
+          </h1>
+          <p className="text-base leading-relaxed text-slate-600 sm:text-lg">
+            Create MCQ, MSQ, and numeric quizzes, invite participants via QR or
+            channel code, monitor live submissions over WebSockets, and review
+            auto-graded leaderboards the moment time runs out.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            {currentUser ? (
+              <>
+                <Link to={getDashboardPath(currentUser.user_type)}>
+                  <Button size="lg">
+                    Go to Dashboard
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </Link>
+                {(currentUser.user_type === "teacher" ||
+                  currentUser.user_type === "admin") && (
+                  <Link to="/teacher/create-quiz">
+                    <Button variant="outline" size="lg">
+                      Create New Quiz
+                    </Button>
+                  </Link>
+                )}
+                <Link to="/student/join">
+                  <Button variant="outline" size="lg">
+                    Join with Code
+                  </Button>
+                </Link>
+              </>
+            ) : (
+              <>
+                <Link to="/register">
+                  <Button size="lg">
+                    Create Free Account
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </Link>
+                <Link to="/login">
+                  <Button variant="outline" size="lg">
+                    Sign In
+                  </Button>
+                </Link>
+                <Link to="/student/join">
+                  <Button variant="ghost" size="lg">
+                    Join Quiz
+                  </Button>
+                </Link>
+              </>
+            )}
           </div>
-        </section>
-        
-        {/* Features Section */}
-        <section className="mb-12">
-          <h2 className="text-xl font-semibold text-gray-900 mb-6">Why Choose Quizzer?</h2>
-          
-          <div className="grid gap-6">
-            <div className="bg-white p-6 rounded-xl shadow-sm">
-              <div className="text-4xl mb-4">🎯</div>
-              <h3 className="font-medium text-lg mb-2">Fast Competitions</h3>
-              <p className="text-gray-600 text-sm">
-                Join quizzes instantly with just a code or QR scan
-              </p>
-            </div>
-            
-            <div className="bg-white p-6 rounded-xl shadow-sm">
-              <div className="text-4xl mb-4">📊</div>
-              <h3 className="font-medium text-lg mb-2">Real-time Analytics</h3>
-              <p className="text-gray-600 text-sm">
-                Track your performance with detailed insights
-              </p>
-            </div>
-            
-            <div className="bg-white p-6 rounded-xl shadow-sm">
-              <div className="text-4xl mb-4">🏆</div>
-              <h3 className="font-medium text-lg mb-2">Leaderboards</h3>
-              <p className="text-gray-600 text-sm">
-                Compete with others and climb the ranks
-              </p>
-            </div>
-          </div>
-        </section>
-        
-        {/* Testimonials/Quick Stats */}
-        <section className="mb-8">
-          <div className="bg-indigo-50 p-6 rounded-xl">
-            <h3 className="font-medium text-indigo-900 mb-2">Join Our Community</h3>
-            <div className="flex justify-between text-indigo-800">
-              <div className="text-center">
-                <div className="font-bold text-xl">500+</div>
-                <div className="text-xs">Active Teachers</div>
-              </div>
-              <div className="text-center">
-                <div className="font-bold text-xl">10K+</div>
-                <div className="text-xs">Students</div>
-              </div>
-              <div className="text-center">
-                <div className="font-bold text-xl">1K+</div>
-                <div className="text-xs">Quizzes Daily</div>
-              </div>
-            </div>
-          </div>
-        </section>
-      </main>
-      
-      <Footer />
-    </div>
+        </div>
+
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-3 shadow-lg">
+          <img
+            src={quizzerFlow}
+            alt="Quizzer platform workflow"
+            className="w-full rounded-xl object-cover"
+          />
+        </div>
+      </section>
+
+      {/* Features */}
+      <section className="py-10">
+        <div className="mb-8 max-w-2xl">
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+            Built for live classroom pacing & grading
+          </h2>
+          <p className="mt-2 text-slate-600">
+            Everything needed from quiz authoring and participant moderation to
+            post-quiz score breakdowns.
+          </p>
+        </div>
+
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {features.map((f) => {
+            const Icon = f.icon;
+            return (
+              <Card key={f.title} className="transition-shadow hover:shadow-md">
+                <CardBody className="space-y-3">
+                  <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    {f.title}
+                  </h3>
+                  <p className="text-sm leading-relaxed text-slate-600">
+                    {f.desc}
+                  </p>
+                </CardBody>
+              </Card>
+            );
+          })}
+        </div>
+      </section>
+    </PageShell>
   );
 }

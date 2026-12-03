@@ -1,132 +1,151 @@
-import { createContext, useContext, useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { authAPI } from "@/services/api";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { authAPI, getErrorMessage } from "@/services/api";
 
-const AuthContext = createContext();
+const AuthContext = createContext(null);
+
+export function getDashboardPath(role) {
+  switch (role) {
+    case "admin":
+      return "/admin/dashboard";
+    case "teacher":
+      return "/teacher/dashboard";
+    case "student":
+    default:
+      return "/student/dashboard";
+  }
+}
 
 export function AuthProvider({ children }) {
   const [currentUser, setCurrentUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const navigate = useNavigate();
 
-  // Check for existing session on initial load
-  useEffect(() => {
-    const checkAuth = async () => {
-      try {
-        const token = authAPI.getToken();
-        if (token) {
-            const response = await authAPI.getProfile();
-            if (response.status < 400) {
-              setCurrentUser(response.data);
-            }
-        }
-      } catch (err) {
-        console.log("err: ", err);
-        setCurrentUser(null);
-      } finally {
-        setLoading(false);
-      }
-    };
-    
-    checkAuth();
-  }, []);
-
-  // Login function
-  const login = async (email, password) => {
-    try {
-      setLoading(true);
-      const response = await authAPI.login(email, password);
-      if (response < 400){
-        const userProfileResponse = await authAPI.getProfile();
-        setCurrentUser(userProfileResponse.data);
-      }
-      navigate(`/${currentUser['user_type']}/dashboard`);
-      return true;
-    } catch (err) {
-      setError(err.message || 'Login failed');
-      return false;
-    } finally {
-      setLoading(false);
+  const refreshProfile = useCallback(async () => {
+    const token = authAPI.getToken();
+    if (!token) {
+      setCurrentUser(null);
+      return null;
     }
-  };
-
-  // Logout function
-  const logout = async () => {
     try {
+      const res = await authAPI.getProfile();
+      setCurrentUser(res.data);
+      return res.data;
+    } catch {
       authAPI.logout();
       setCurrentUser(null);
-      navigate('/login');
-    } catch (err) {
-      setError(err.message || 'Logout failed');
+      return null;
     }
-  };
+  }, []);
 
-  // Register function
-  const register = async (userData) => {
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      await refreshProfile();
+      if (active) setLoading(false);
+    };
+    init();
+    return () => {
+      active = false;
+    };
+  }, [refreshProfile]);
+
+  const login = async (email, password) => {
     try {
-      setLoading(true);
-      const response = await authAPI.register(userData['email'], userData['password'], userData['role'], userData['admin_key']);
-      if (response < 400){
-        const userProfileResponse = await authAPI.getProfile();
-        setCurrentUser(userProfileResponse.data);
-      }
-      navigate(`/${currentUser['user_type']}/dashboard`);
-      return true;
+      const res = await authAPI.login({ email, password });
+      const user = res.data?.user || (await refreshProfile());
+      setCurrentUser(user);
+      return { ok: true, user };
     } catch (err) {
-      setError(err.message || 'Registration failed');
-      return false;
-    } finally {
-      setLoading(false);
+      return { ok: false, error: getErrorMessage(err, "Login failed") };
     }
   };
 
-  // Password reset functions
+  const register = async ({ email, password, role, fullName, adminKey }) => {
+    try {
+      const res = await authAPI.register({
+        email,
+        password,
+        role,
+        full_name: fullName,
+        admin_key: adminKey || "",
+      });
+      return { ok: true, data: res.data };
+    } catch (err) {
+      return { ok: false, error: getErrorMessage(err, "Registration failed") };
+    }
+  };
+
+  const verifyEmail = async (email, otp) => {
+    try {
+      const res = await authAPI.verifyEmail({ email, otp });
+      const user = res.data?.user || (await refreshProfile());
+      setCurrentUser(user);
+      return { ok: true, user };
+    } catch (err) {
+      return { ok: false, error: getErrorMessage(err, "Verification failed") };
+    }
+  };
+
+  const updateProfile = async (payload) => {
+    try {
+      const res = await authAPI.updateProfile(payload);
+      setCurrentUser(res.data);
+      return { ok: true, user: res.data };
+    } catch (err) {
+      return { ok: false, error: getErrorMessage(err, "Failed to update profile") };
+    }
+  };
+
   const forgotPassword = async (email) => {
     try {
-      await authAPI.forgotPassword(email);
-      return true;
+      const res = await authAPI.forgotPassword(email);
+      return { ok: true, data: res.data };
     } catch (err) {
-      setError(err.message || 'Password reset failed');
-      return false;
+      return { ok: false, error: getErrorMessage(err, "Failed to send OTP") };
     }
   };
 
-  const changePassword = async (email, newPassword, otp) => {
+  const changePassword = async (email, password, otp) => {
     try {
-      await authAPI.changePassword(email, newPassword, otp);
-      return true;
+      const res = await authAPI.changePassword({ email, password, otp });
+      return { ok: true, data: res.data };
     } catch (err) {
-      setError(err.message || 'Password reset failed');
-      return false;
+      return { ok: false, error: getErrorMessage(err, "Password reset failed") };
     }
   };
 
-  const token = authAPI.getToken();
-
-  const value = {
-    currentUser,
-    loading,
-    error,
-    token,
-    login,
-    logout,
-    register,
-    forgotPassword,
-    changePassword,
+  const logout = () => {
+    authAPI.logout();
+    setCurrentUser(null);
+    navigate("/login");
   };
 
   return (
-    <AuthContext.Provider value={value}>
+    <AuthContext.Provider
+      value={{
+        currentUser,
+        loading,
+        token: authAPI.getToken(),
+        login,
+        logout,
+        register,
+        verifyEmail,
+        refreshProfile,
+        updateProfile,
+        forgotPassword,
+        changePassword,
+      }}
+    >
       {!loading && children}
     </AuthContext.Provider>
   );
 }
 
 export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error("useAuth must be used within an AuthProvider");
   }
-  return context;
+  return ctx;
 }
