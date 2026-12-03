@@ -68,6 +68,14 @@ function App() {
             }
           />
           <Route
+            path="/teacher/quiz/:id/edit"
+            element={
+              <ProtectedRoute allowedRoles={["teacher", "admin"]}>
+                <CreateQuiz />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/teacher/quiz/:id/host"
             element={
               <ProtectedRoute allowedRoles={["teacher", "admin"]}>

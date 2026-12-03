@@ -72,10 +72,17 @@ export const quizAPI = {
   getTeacherQuizzes: (all = false) =>
     api.get(`/teacher/quiz-events${all ? "?all=true" : ""}`),
   createQuiz: (payload) => api.post("/quiz", payload),
+  updateQuiz: (id, payload) => api.put(`/quiz/${id}`, payload),
+  cloneQuiz: (id) => api.post(`/quiz/${id}/clone`),
   getQuizDetail: (id) => api.get(`/quiz/${id}`),
   startQuiz: (id) => api.post(`/quiz/${id}/start`),
   pauseQuiz: (id, reason = "") => api.post(`/quiz/${id}/pause`, { reason }),
   resumeQuiz: (id) => api.post(`/quiz/${id}/resume`),
+  extendQuiz: (id, extraSeconds) =>
+    api.post(`/quiz/${id}/extend`, { extra_seconds: Number(extraSeconds) }),
+  advanceQuestion: (id, questionIndex) =>
+    api.post(`/quiz/${id}/advance`, { question_index: Number(questionIndex) }),
+  submitQuiz: (id) => api.post(`/quiz/${id}/submit`),
   updateQuizSettings: (id, settings) =>
     api.patch(`/quiz/${id}/settings`, settings),
   endQuiz: (id) => api.post(`/quiz/${id}/end`),
@@ -83,10 +90,23 @@ export const quizAPI = {
     api.get(
       studentId ? `/quiz/${id}/results?student_id=${studentId}` : `/quiz/${id}/results`
     ),
-  joinQuiz: (channelCode) =>
-    api.post("/quiz/join", { channel_code: channelCode }),
+  joinQuiz: (channelCode, passcode = "") =>
+    api.post("/quiz/join", { channel_code: channelCode, passcode }),
   getStudentResults: () => api.get("/student/results"),
   deleteQuizEvent: (id) => api.delete(`/quiz-event/delete?id=${id}`),
+};
+
+export const questionBankAPI = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.course) qs.set("course", params.course);
+    if (params.tag) qs.set("tag", params.tag);
+    if (params.type) qs.set("type", params.type);
+    const suffix = qs.toString();
+    return api.get(`/question-bank${suffix ? `?${suffix}` : ""}`);
+  },
+  create: (payload) => api.post("/question-bank", payload),
+  delete: (id) => api.delete(`/question-bank/${id}`),
 };
 
 export const mediaAPI = {

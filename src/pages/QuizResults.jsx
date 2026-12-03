@@ -10,12 +10,15 @@ import {
   YAxis,
 } from "recharts";
 import {
+  AlertTriangle,
   ArrowLeft,
+  BarChart3,
   CheckCircle2,
   Download,
   Eye,
   Lock,
   MinusCircle,
+  Printer,
   Settings,
   Trophy,
   XCircle,
@@ -88,7 +91,15 @@ export default function QuizResults() {
       toast.info("No rows to export");
       return;
     }
-    const headers = ["Rank", "Full Name", "Email", "Score", "Correct", "Wrong"];
+    const headers = [
+      "Rank",
+      "Full Name",
+      "Email",
+      "Score",
+      "Correct",
+      "Wrong",
+      ...(isHostOrAdmin ? ["Tab Alerts"] : []),
+    ];
     const rows = data.leaderboard.map((entry) => [
       entry.rank,
       `"${(entry.full_name || "").replace(/"/g, '""')}"`,
@@ -96,6 +107,9 @@ export default function QuizResults() {
       entry.exp_score,
       entry.extra_json_info?.correct_count ?? 0,
       entry.extra_json_info?.wrong_count ?? 0,
+      ...(isHostOrAdmin
+        ? [entry.extra_json_info?.integrity_violations ?? 0]
+        : []),
     ]);
     const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -161,6 +175,12 @@ export default function QuizResults() {
     ? leaderboard.find((e) => e.user_id === inspectedStudentId)
     : null;
 
+  const flaggedParticipants = isHostOrAdmin
+    ? leaderboard.filter(
+        (entry) => (entry.extra_json_info?.integrity_violations || 0) > 0
+      )
+    : [];
+
   return (
     <PageShell>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
@@ -178,13 +198,17 @@ export default function QuizResults() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="no-print flex flex-wrap items-center gap-2">
           <Link to={getDashboardPath(currentUser?.user_type)}>
             <Button variant="outline" size="sm">
               <ArrowLeft className="h-4 w-4" />
               Dashboard
             </Button>
           </Link>
+          <Button variant="outline" size="sm" onClick={() => window.print()}>
+            <Printer className="h-4 w-4" />
+            Print / PDF Report
+          </Button>
           <Button size="sm" onClick={exportCsv}>
             <Download className="h-4 w-4" />
             Export CSV
@@ -194,7 +218,7 @@ export default function QuizResults() {
 
       {/* Host/Admin Review Controls */}
       {isHostOrAdmin && data.settings && (
-        <Card className="mb-6 border-indigo-200 bg-indigo-50/40">
+        <Card className="no-print mb-6 border-indigo-200 bg-indigo-50/40">
           <CardHeader className="flex flex-wrap items-center justify-between gap-2 py-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <Settings className="h-4 w-4 text-indigo-600" />
@@ -230,7 +254,7 @@ export default function QuizResults() {
       )}
 
       {/* Navigation Tabs */}
-      <div className="mb-6 flex flex-wrap gap-2">
+      <div className="no-print mb-6 flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => setActiveTab("overview")}
@@ -242,6 +266,20 @@ export default function QuizResults() {
         >
           Overview & Leaderboard
         </button>
+        {isHostOrAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("analysis")}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition ${
+              activeTab === "analysis"
+                ? "bg-indigo-600 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            <BarChart3 className="h-4 w-4" />
+            Item Analysis
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveTab("review")}
@@ -261,7 +299,126 @@ export default function QuizResults() {
         </button>
       </div>
 
-      {activeTab === "overview" ? (
+      {activeTab === "analysis" && isHostOrAdmin ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                Deep Item Analysis ({questionStatsList.length} questions)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Difficulty index (&ge;0.70 Easy, 0.40&ndash;0.69 Medium, &lt;0.40 Hard), average response time, and answer distribution
+              </p>
+            </div>
+          </div>
+
+          {questionStatsList.length === 0 ? (
+            <Card>
+              <CardBody className="py-12 text-center text-sm text-slate-500">
+                No per-question analytics available yet.
+              </CardBody>
+            </Card>
+          ) : (
+            questionStatsList.map((stat) => {
+              const attempts = stat.attempts || 0;
+              const diff =
+                typeof stat.difficulty_index === "number"
+                  ? stat.difficulty_index
+                  : attempts > 0
+                  ? stat.correct / attempts
+                  : 0;
+              const diffLabel =
+                diff >= 0.7 ? "Easy" : diff >= 0.4 ? "Medium" : "Hard";
+              const diffBadgeClass =
+                diff >= 0.7
+                  ? "bg-emerald-100 text-emerald-800"
+                  : diff >= 0.4
+                  ? "bg-amber-100 text-amber-800"
+                  : "bg-red-100 text-red-800";
+              const accPct = attempts > 0 ? Math.round((stat.correct / attempts) * 100) : 0;
+              const distEntries = Object.entries(stat.option_distribution || {}).sort(
+                (a, b) => b[1] - a[1]
+              );
+              const totalDist = distEntries.reduce((sum, [, count]) => sum + count, 0);
+
+              return (
+                <Card key={stat.question_id} className="print-break-inside-avoid">
+                  <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900">
+                        Question {stat.question_id}
+                      </span>
+                      <Badge variant="default">
+                        {(stat.type || "").replace("_", " ").toUpperCase()}
+                      </Badge>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${diffBadgeClass}`}
+                      >
+                        {diffLabel} ({diff.toFixed(2)})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+                      <span>
+                        Accuracy:{" "}
+                        <strong className="text-slate-900">
+                          {stat.correct}/{attempts} ({accPct}%)
+                        </strong>
+                      </span>
+                      <span>
+                        Avg Time:{" "}
+                        <strong className="text-slate-900">
+                          {typeof stat.avg_time_sec === "number" && stat.avg_time_sec > 0
+                            ? `${stat.avg_time_sec.toFixed(1)}s`
+                            : "—"}
+                        </strong>
+                      </span>
+                    </div>
+                  </CardHeader>
+                  <CardBody className="space-y-4">
+                    <p className="text-sm font-medium text-slate-800">
+                      {stat.text || `Question #${stat.question_id}`}
+                    </p>
+
+                    {distEntries.length > 0 ? (
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Response Distribution
+                        </p>
+                        {distEntries.map(([label, count]) => {
+                          const share =
+                            totalDist > 0 ? Math.round((count / totalDist) * 100) : 0;
+                          return (
+                            <div key={label} className="space-y-1">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-medium text-slate-700">
+                                  {label}
+                                </span>
+                                <span className="text-slate-500">
+                                  {count} ({share}%)
+                                </span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                <div
+                                  className="h-full rounded-full bg-indigo-500"
+                                  style={{ width: `${share}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        No responses recorded for distribution breakdown.
+                      </p>
+                    )}
+                  </CardBody>
+                </Card>
+              );
+            })
+          )}
+        </div>
+      ) : activeTab === "overview" ? (
         <>
           {/* Metrics */}
           <div className="mb-6 grid gap-4 sm:grid-cols-4">
@@ -350,6 +507,36 @@ export default function QuizResults() {
             </div>
           )}
 
+          {/* Integrity Alerts Summary for Host */}
+          {flaggedParticipants.length > 0 && (
+            <Card className="mb-6 border-amber-200 bg-amber-50/50 print-break-inside-avoid">
+              <CardHeader className="flex items-center gap-2 py-3">
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                <h2 className="text-sm font-semibold text-amber-900">
+                  Integrity Alerts ({flaggedParticipants.length} participant
+                  {flaggedParticipants.length > 1 ? "s" : ""} flagged)
+                </h2>
+              </CardHeader>
+              <CardBody className="flex flex-wrap gap-2 pt-1">
+                {flaggedParticipants.map((entry) => (
+                  <span
+                    key={entry.user_id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-amber-900"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                    <span className="font-semibold">
+                      {entry.full_name || entry.email}
+                    </span>
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800">
+                      {entry.extra_json_info?.integrity_violations} alert
+                      {(entry.extra_json_info?.integrity_violations || 0) > 1 ? "s" : ""}
+                    </span>
+                  </span>
+                ))}
+              </CardBody>
+            </Card>
+          )}
+
           {/* Leaderboard Table */}
           <Card>
             <CardHeader className="flex flex-wrap items-center justify-between gap-2">
@@ -379,7 +566,7 @@ export default function QuizResults() {
                         <th className="py-3 pr-4">Correct / Wrong</th>
                         <th className="py-3 pr-4 text-right">Score</th>
                         {isHostOrAdmin && (
-                          <th className="py-3 text-right">Inspect</th>
+                          <th className="no-print py-3 text-right">Inspect</th>
                         )}
                       </tr>
                     </thead>
@@ -395,7 +582,19 @@ export default function QuizResults() {
                             #{entry.rank}
                           </td>
                           <td className="py-3 pr-4 font-medium text-slate-900">
-                            {entry.full_name}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{entry.full_name}</span>
+                              {isHostOrAdmin &&
+                                (entry.extra_json_info?.integrity_violations || 0) > 0 && (
+                                  <span
+                                    title="Tab-switch / focus alerts recorded"
+                                    className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800"
+                                  >
+                                    <AlertTriangle className="h-3 w-3" />
+                                    {entry.extra_json_info.integrity_violations}
+                                  </span>
+                                )}
+                            </div>
                           </td>
                           <td className="py-3 pr-4 text-slate-500">
                             {entry.email}
@@ -413,7 +612,7 @@ export default function QuizResults() {
                             {entry.exp_score} pts
                           </td>
                           {isHostOrAdmin && (
-                            <td className="py-3 text-right">
+                            <td className="no-print py-3 text-right">
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -501,6 +700,12 @@ export default function QuizResults() {
                       {inspectedStudent.full_name}
                     </span>{" "}
                     ({inspectedStudent.exp_score} pts)
+                    {(inspectedStudent.extra_json_info?.integrity_violations || 0) > 0 && (
+                      <span className="ml-2 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800">
+                        <AlertTriangle className="h-3 w-3" />
+                        {inspectedStudent.extra_json_info.integrity_violations} tab alerts
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -508,13 +713,13 @@ export default function QuizResults() {
               {filteredReview.map((item, idx) => (
                 <Card
                   key={item.question_id || idx}
-                  className={
+                  className={`print-break-inside-avoid ${
                     item.correct
                       ? "border-emerald-200"
                       : item.unanswered
                       ? "border-slate-200"
                       : "border-red-200"
-                  }
+                  }`}
                 >
                   <CardHeader className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -529,7 +734,7 @@ export default function QuizResults() {
                         Question {item.question_id}
                       </span>
                       <Badge variant="default">
-                        {(item.type || "").toUpperCase()}
+                        {(item.type || "").replace("_", " ").toUpperCase()}
                       </Badge>
                     </div>
                     <Badge variant={item.correct ? "active" : "danger"}>
@@ -602,7 +807,14 @@ export default function QuizResults() {
                             Correct Answer:{" "}
                           </span>
                           <span className="font-semibold text-emerald-800">
-                            {formatAnswerValue(item.correct_answer)}
+                            {formatAnswerValue(
+                              item.correct_answer ?? item.accepted_answers
+                            )}
+                            {item.tolerance !== undefined && item.tolerance > 0 && (
+                              <span className="ml-1 text-emerald-700">
+                                (&plusmn;{item.tolerance})
+                              </span>
+                            )}
                           </span>
                         </div>
                       )}

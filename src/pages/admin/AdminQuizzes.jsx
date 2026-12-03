@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   BarChart2,
+  CopyPlus,
   Edit3,
   ExternalLink,
   PlusCircle,
@@ -10,7 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { adminAPI, getErrorMessage } from "@/services/api";
+import { adminAPI, getErrorMessage, quizAPI } from "@/services/api";
 import AdminShell from "@/components/layout/AdminShell";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import Button from "@/components/ui/Button";
@@ -92,6 +93,16 @@ export default function AdminQuizzes() {
     }
   };
 
+  const handleClone = async (id) => {
+    try {
+      const res = await quizAPI.cloneQuiz(id);
+      toast.success(`Cloned quiz! Code: ${res.data?.channel_code}`);
+      load();
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Failed to clone quiz"));
+    }
+  };
+
   const query = search.trim().toLowerCase();
   const filtered = quizzes.filter((q) => {
     const deleted = isSoftDeleted(q);
@@ -128,7 +139,7 @@ export default function AdminQuizzes() {
       <Card>
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
-            {["all", "pending", "active", "paused", "completed", "deleted"].map(
+            {["all", "draft", "pending", "active", "paused", "completed", "deleted"].map(
               (st) => (
                 <button
                   key={st}
@@ -183,7 +194,10 @@ export default function AdminQuizzes() {
                           {id}
                         </td>
                         <td className="py-2.5 pr-4 font-medium text-slate-900">
-                          {q.quiz_event_name}
+                          <div>{q.quiz_event_name}</div>
+                          {q.course && (
+                            <span className="text-xs text-indigo-600">{q.course}</span>
+                          )}
                         </td>
                         <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">
                           {q.channel_code}
@@ -201,7 +215,14 @@ export default function AdminQuizzes() {
                         </td>
                         <td className="py-2.5 text-right">
                           <div className="inline-flex items-center gap-1">
-                            {!deleted && q.status !== "completed" && (
+                            {!deleted && (q.status === "draft" || q.status === "pending") && (
+                              <Link to={`/teacher/quiz/${id}/edit`}>
+                                <Button variant="outline" size="sm" title="Edit Full Quiz">
+                                  Edit
+                                </Button>
+                              </Link>
+                            )}
+                            {!deleted && q.status !== "completed" && q.status !== "draft" && (
                               <Link to={`/teacher/quiz/${id}/host`}>
                                 <Button variant="outline" size="sm">
                                   <ExternalLink className="h-3.5 w-3.5" />
@@ -214,6 +235,14 @@ export default function AdminQuizzes() {
                                 <BarChart2 className="h-4 w-4 text-indigo-600" />
                               </Button>
                             </Link>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleClone(id)}
+                              title="Clone Quiz"
+                            >
+                              <CopyPlus className="h-4 w-4 text-slate-600" />
+                            </Button>
                             <Button
                               variant="ghost"
                               size="sm"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -7,21 +7,28 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Flag,
+  Lock,
   LogOut,
+  Megaphone,
   PauseCircle,
+  Send,
   Trophy,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { getErrorMessage, quizAPI } from "@/services/api";
 import { buildQuizWsUrl } from "@/lib/ws";
+import { deterministicShuffle } from "@/lib/shuffle";
 import PageShell from "@/components/layout/PageShell";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import Button from "@/components/ui/Button";
 import Badge from "@/components/ui/Badge";
 import Input from "@/components/ui/Input";
+import Modal from "@/components/ui/Modal";
 import Spinner from "@/components/ui/Spinner";
 import RichContentRenderer from "@/components/editor/RichContentRenderer";
 
@@ -60,13 +67,22 @@ export default function TakeQuiz() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState({});
   const [numericDrafts, setNumericDrafts] = useState({});
+  const [shortDrafts, setShortDrafts] = useState({});
   const [ackMap, setAckMap] = useState({});
+  const [flaggedQuestions, setFlaggedQuestions] = useState(() => new Set());
+  const [pacingMode, setPacingMode] = useState("self_paced");
+  const [submitted, setSubmitted] = useState(false);
+  const [submitModalOpen, setSubmitModalOpen] = useState(false);
+  const [submittingEarly, setSubmittingEarly] = useState(false);
+  const [announcementBanner, setAnnouncementBanner] = useState(null);
 
   const [kickedMessage, setKickedMessage] = useState("");
   const [endedData, setEndedData] = useState(null);
 
   const wsRef = useRef(null);
   const numericTimerRef = useRef(null);
+  const shortTimerRef = useRef(null);
+  const lastIntegritySentRef = useRef(0);
   const hasQuizEvent = Boolean(quizEvent);
 
   // Hydrate quiz details cleanly on reload / direct link
@@ -79,6 +95,7 @@ export default function TakeQuiz() {
       if (initialEvent && initialJson) {
         setQuizEvent(initialEvent);
         setQuizJson(initialJson);
+        setPacingMode(initialJson?.settings?.pacing_mode || "self_paced");
         setQuizStarted(
           initialEvent.status === "active" || initialEvent.status === "paused"
         );
@@ -93,6 +110,7 @@ export default function TakeQuiz() {
         const qj = res.data?.quiz_json;
         setQuizEvent(ev);
         setQuizJson(qj);
+        setPacingMode(qj?.settings?.pacing_mode || "self_paced");
         setQuizStarted(ev?.status === "active" || ev?.status === "paused");
         setQuizPaused(ev?.status === "paused");
         if (ev?.status === "completed") {
@@ -113,7 +131,7 @@ export default function TakeQuiz() {
     };
   }, [channelCode, navigate, location.state]);
 
-  // WebSocket session lifecycle
+  // WebSocket session lifecycle with bounded exponential backoff reconnect
   useEffect(() => {
     if (
       loading ||
@@ -127,111 +145,207 @@ export default function TakeQuiz() {
     }
 
     let disposed = false;
-    const ws = new WebSocket(buildQuizWsUrl(channelCode, token));
-    wsRef.current = ws;
+    let stopReconnect = false;
+    let reconnectAttempt = 0;
+    let reconnectTimer = null;
 
-    ws.onopen = () => {
-      if (disposed || wsRef.current !== ws) return;
-      setWsConnected(true);
-    };
+    const connect = () => {
+      if (disposed || stopReconnect) return;
+      const ws = new WebSocket(buildQuizWsUrl(channelCode, token));
+      wsRef.current = ws;
 
-    ws.onclose = () => {
-      if (disposed || wsRef.current !== ws) return;
-      setWsConnected(false);
-    };
+      ws.onopen = () => {
+        if (disposed || wsRef.current !== ws) return;
+        reconnectAttempt = 0;
+        setWsConnected(true);
+      };
 
-    ws.onmessage = (evt) => {
-      if (disposed || wsRef.current !== ws) return;
-      try {
-        const msg = JSON.parse(evt.data);
-        if (msg.type === "error") {
-          if (msg.code === "QUIZ_PAUSED") {
-            setQuizPaused(true);
-            toast.warning(msg.error || "Quiz is paused by the host.");
-          } else {
-            toast.error(msg.error || "WebSocket error");
-          }
-        } else if (msg.type === "room_joined") {
-          setQuizStarted(Boolean(msg.quiz_started));
-          setQuizPaused(Boolean(msg.quiz_paused));
-          if (msg.pause_reason) setPauseReason(msg.pause_reason);
-          if (msg.end_time) setEndTimeMs(msg.end_time);
-          if (msg.remaining_ms) {
-            setPausedRemainingMs(msg.remaining_ms);
-            if (msg.quiz_paused) {
-              setSecondsLeft(Math.max(0, Math.ceil(msg.remaining_ms / 1000)));
-            }
-          }
-          if (msg.quiz_ended && msg.quiz_id) {
-            navigate(`/quiz/${msg.quiz_id}/results`, { replace: true });
-          }
-        } else if (msg.type === "start_quiz_event") {
-          setQuizStarted(true);
-          const pausedState = Boolean(msg.payload?.paused);
-          setQuizPaused(pausedState);
-          setPauseReason(msg.payload?.pause_reason || "");
-          setQuizEvent((prev) =>
-            prev
-              ? { ...prev, status: pausedState ? "paused" : "active" }
-              : prev
-          );
-          if (msg.payload?.quiz_json) {
-            setQuizJson(msg.payload.quiz_json);
-          }
-          if (msg.payload?.end_time) {
-            setEndTimeMs(msg.payload.end_time);
-          }
-          if (pausedState && msg.payload?.remaining_ms) {
-            setPausedRemainingMs(msg.payload.remaining_ms);
-            setSecondsLeft(Math.max(0, Math.ceil(msg.payload.remaining_ms / 1000)));
-          } else {
-            toast.success("Quiz started! Good luck.");
-          }
-        } else if (msg.type === "pause_quiz_event") {
-          setQuizPaused(true);
-          setPauseReason(msg.payload?.reason || "");
-          const rem = msg.payload?.remaining_ms || 0;
-          setPausedRemainingMs(rem);
-          setSecondsLeft(Math.max(0, Math.ceil(rem / 1000)));
-          setQuizEvent((prev) => (prev ? { ...prev, status: "paused" } : prev));
-          toast.warning("Quiz paused by the host.");
-        } else if (msg.type === "resume_quiz_event") {
-          setQuizPaused(false);
-          setPauseReason("");
-          setPausedRemainingMs(0);
-          setQuizEvent((prev) => (prev ? { ...prev, status: "active" } : prev));
-          if (msg.payload?.end_time) {
-            setEndTimeMs(msg.payload.end_time);
-          }
-          toast.success("Quiz resumed! You can continue answering.");
-        } else if (msg.type === "answer_ack") {
-          setAckMap((prev) => ({
-            ...prev,
-            [msg.question_id]: true,
-          }));
-        } else if (msg.type === "remove_client") {
-          setKickedMessage(
-            msg.message || "You have been removed from the quiz by the host."
-          );
-          toast.error("You were removed from this quiz session.");
-          ws.close();
-        } else if (msg.type === "end_quiz_event") {
-          setEndedData(msg.payload || { results: true });
-          toast.success("Quiz ended! Final leaderboard is ready.");
+      ws.onclose = () => {
+        if (disposed || wsRef.current !== ws) return;
+        setWsConnected(false);
+        if (!stopReconnect && reconnectAttempt < 4) {
+          const delay = 1000 * Math.pow(2, reconnectAttempt);
+          reconnectAttempt += 1;
+          reconnectTimer = setTimeout(connect, delay);
         }
-      } catch {
-        // ignore non-JSON frame
-      }
+      };
+
+      ws.onmessage = (evt) => {
+        if (disposed || wsRef.current !== ws) return;
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === "error") {
+            if (msg.code === "QUIZ_PAUSED") {
+              setQuizPaused(true);
+              toast.warning(msg.error || "Quiz is paused by the host.");
+            } else if (msg.code === "ALREADY_SUBMITTED") {
+              setSubmitted(true);
+              setSubmittingEarly(false);
+              toast.warning(msg.error || "Quiz already submitted. Answers are locked.");
+            } else {
+              toast.error(msg.error || "WebSocket error");
+            }
+          } else if (msg.type === "room_joined") {
+            setQuizStarted(Boolean(msg.quiz_started));
+            setQuizPaused(Boolean(msg.quiz_paused));
+            if (msg.pacing_mode) setPacingMode(msg.pacing_mode);
+            if (msg.submitted) setSubmitted(true);
+            if (
+              msg.pacing_mode === "host_paced" &&
+              typeof msg.current_question_index === "number"
+            ) {
+              setCurrentIndex(msg.current_question_index);
+            }
+            if (msg.pause_reason) setPauseReason(msg.pause_reason);
+            if (msg.end_time) setEndTimeMs(msg.end_time);
+            if (msg.remaining_ms) {
+              setPausedRemainingMs(msg.remaining_ms);
+              if (msg.quiz_paused) {
+                setSecondsLeft(Math.max(0, Math.ceil(msg.remaining_ms / 1000)));
+              }
+            }
+            if (msg.saved_answers && typeof msg.saved_answers === "object") {
+              const restoredAnswers = {};
+              const restoredAck = {};
+              const restoredNum = {};
+              const restoredShort = {};
+              Object.entries(msg.saved_answers).forEach(([qKey, entry]) => {
+                const qId = entry?.question_id ?? Number(qKey);
+                const val = entry?.answer;
+                if (val !== undefined && val !== null) {
+                  restoredAnswers[qId] = val;
+                  restoredAck[qId] = true;
+                  if (typeof val === "number") {
+                    restoredNum[qId] = String(val);
+                  } else if (typeof val === "string") {
+                    restoredShort[qId] = val;
+                  }
+                }
+              });
+              setAnswers((prev) => ({ ...restoredAnswers, ...prev }));
+              setAckMap((prev) => ({ ...restoredAck, ...prev }));
+              setNumericDrafts((prev) => ({ ...restoredNum, ...prev }));
+              setShortDrafts((prev) => ({ ...restoredShort, ...prev }));
+            }
+            if (msg.quiz_ended && msg.quiz_id) {
+              stopReconnect = true;
+              navigate(`/quiz/${msg.quiz_id}/results`, { replace: true });
+            }
+          } else if (msg.type === "start_quiz_event") {
+            setQuizStarted(true);
+            const pausedState = Boolean(msg.payload?.paused);
+            setQuizPaused(pausedState);
+            setPauseReason(msg.payload?.pause_reason || "");
+            setQuizEvent((prev) =>
+              prev
+                ? { ...prev, status: pausedState ? "paused" : "active" }
+                : prev
+            );
+            if (msg.payload?.quiz_json) {
+              setQuizJson(msg.payload.quiz_json);
+              if (msg.payload.quiz_json?.settings?.pacing_mode) {
+                setPacingMode(msg.payload.quiz_json.settings.pacing_mode);
+              }
+              if (
+                msg.payload.quiz_json?.settings?.pacing_mode === "host_paced" &&
+                typeof msg.payload?.current_question_index === "number"
+              ) {
+                setCurrentIndex(msg.payload.current_question_index);
+              }
+            }
+            if (msg.payload?.end_time) {
+              setEndTimeMs(msg.payload.end_time);
+            }
+            if (pausedState && msg.payload?.remaining_ms) {
+              setPausedRemainingMs(msg.payload.remaining_ms);
+              setSecondsLeft(Math.max(0, Math.ceil(msg.payload.remaining_ms / 1000)));
+            } else {
+              toast.success("Quiz started! Good luck.");
+            }
+          } else if (msg.type === "pause_quiz_event") {
+            setQuizPaused(true);
+            setPauseReason(msg.payload?.reason || "");
+            const rem = msg.payload?.remaining_ms || 0;
+            setPausedRemainingMs(rem);
+            setSecondsLeft(Math.max(0, Math.ceil(rem / 1000)));
+            setQuizEvent((prev) => (prev ? { ...prev, status: "paused" } : prev));
+            toast.warning("Quiz paused by the host.");
+          } else if (msg.type === "resume_quiz_event") {
+            setQuizPaused(false);
+            setPauseReason("");
+            setPausedRemainingMs(0);
+            setQuizEvent((prev) => (prev ? { ...prev, status: "active" } : prev));
+            if (msg.payload?.end_time) {
+              setEndTimeMs(msg.payload.end_time);
+            }
+            toast.success("Quiz resumed! You can continue answering.");
+          } else if (msg.type === "timer_extended") {
+            const payload = msg.payload || {};
+            if (payload.paused && payload.remaining_ms) {
+              setPausedRemainingMs(payload.remaining_ms);
+              setSecondsLeft(Math.max(0, Math.ceil(payload.remaining_ms / 1000)));
+            } else if (payload.end_time) {
+              setEndTimeMs(payload.end_time);
+            }
+            if (payload.extra_seconds) {
+              const mins = Math.round(payload.extra_seconds / 60);
+              toast.info(`Host extended timer by +${mins}m`);
+            }
+          } else if (msg.type === "question_changed") {
+            if (typeof msg.payload?.question_index === "number") {
+              setCurrentIndex(msg.payload.question_index);
+            }
+          } else if (msg.type === "host_announcement") {
+            setAnnouncementBanner({
+              sender: msg.sender || "Host",
+              message: msg.message,
+              timestamp: msg.timestamp,
+            });
+            toast.info(`Announcement: ${msg.message}`);
+          } else if (msg.type === "submission_confirmed") {
+            setSubmitted(true);
+            setSubmitModalOpen(false);
+            setSubmittingEarly(false);
+            toast.success("Quiz submitted! Waiting for host to finalize results.");
+          } else if (msg.type === "answer_ack") {
+            setAckMap((prev) => ({
+              ...prev,
+              [msg.question_id]: true,
+            }));
+          } else if (msg.type === "remove_client") {
+            stopReconnect = true;
+            setKickedMessage(
+              msg.message || "You have been removed from the quiz by the host."
+            );
+            toast.error("You were removed from this quiz session.");
+            ws.close();
+          } else if (msg.type === "end_quiz_event") {
+            stopReconnect = true;
+            setEndedData(msg.payload || { results: true });
+            toast.success("Quiz ended! Final leaderboard is ready.");
+          }
+        } catch {
+          // ignore non-JSON frame
+        }
+      };
     };
+
+    connect();
 
     return () => {
       disposed = true;
-      if (wsRef.current === ws) {
-        wsRef.current = null;
-      }
+      stopReconnect = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (numericTimerRef.current) clearTimeout(numericTimerRef.current);
-      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-        ws.close();
+      if (shortTimerRef.current) clearTimeout(shortTimerRef.current);
+      const current = wsRef.current;
+      wsRef.current = null;
+      if (
+        current &&
+        (current.readyState === WebSocket.OPEN ||
+          current.readyState === WebSocket.CONNECTING)
+      ) {
+        current.close();
       }
     };
   }, [
@@ -265,8 +379,103 @@ export default function TakeQuiz() {
     return () => clearInterval(timer);
   }, [quizStarted, quizPaused, pausedRemainingMs, endTimeMs, endedData]);
 
+  const settings = useMemo(() => quizJson?.settings || {}, [quizJson]);
+
+  const questions = useMemo(() => {
+    const raw = Array.isArray(quizJson?.questions) ? quizJson.questions : [];
+    if (!raw.length) return [];
+    const studentSeed = `${channelCode}-${currentUser?.ID ?? currentUser?.id ?? "guest"}`;
+    const orderedQuestions =
+      settings.shuffle_questions && pacingMode !== "host_paced"
+        ? deterministicShuffle(raw, `${studentSeed}-q`)
+        : raw;
+    if (!settings.shuffle_options) return orderedQuestions;
+    return orderedQuestions.map((q) => {
+      if (q.type !== "mcq" && q.type !== "msq") return q;
+      if (!Array.isArray(q.options) || q.options.length <= 1) return q;
+      return {
+        ...q,
+        options: deterministicShuffle(q.options, `${studentSeed}-q${q.id}-opt`),
+      };
+    });
+  }, [quizJson, settings, pacingMode, channelCode, currentUser]);
+
+  // Exam integrity tab-switch telemetry
+  useEffect(() => {
+    if (
+      !settings.track_tab_switches ||
+      !quizStarted ||
+      quizPaused ||
+      endedData ||
+      submitted
+    ) {
+      return;
+    }
+
+    const reportSwitch = (kind) => {
+      const now = Date.now();
+      if (now - lastIntegritySentRef.current < 1500) return;
+      lastIntegritySentRef.current = now;
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: "integrity_event",
+            payload: { kind },
+          })
+        );
+      }
+      toast.warning("Tab switch detected and logged by integrity monitor.");
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) reportSwitch("tab_switch");
+    };
+    const onBlur = () => {
+      reportSwitch("window_blur");
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [settings.track_tab_switches, quizStarted, quizPaused, endedData, submitted]);
+
+  // Keyboard navigation (ArrowLeft / ArrowRight) in self-paced mode
+  useEffect(() => {
+    if (
+      !quizStarted ||
+      quizPaused ||
+      endedData ||
+      pacingMode === "host_paced" ||
+      questions.length === 0
+    ) {
+      return;
+    }
+
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        setCurrentIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === "ArrowRight") {
+        setCurrentIndex((i) => Math.min(questions.length - 1, i + 1));
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [quizStarted, quizPaused, endedData, pacingMode, questions.length]);
+
   const sendAnswer = useCallback(
     (questionId, answerValue) => {
+      if (submitted) {
+        toast.warning("Quiz already submitted. Answers are locked.");
+        return;
+      }
       if (quizPaused) {
         toast.warning("Quiz is currently paused. Wait for the host to resume.");
         return;
@@ -289,7 +498,7 @@ export default function TakeQuiz() {
         })
       );
     },
-    [quizPaused]
+    [quizPaused, submitted]
   );
 
   const handleSelectMcq = (questionId, optionText) => {
@@ -323,6 +532,63 @@ export default function TakeQuiz() {
       return;
     }
     sendAnswer(questionId, Number(trimmed));
+  };
+
+  const handleShortChange = (questionId, rawValue) => {
+    setShortDrafts((prev) => ({ ...prev, [questionId]: rawValue }));
+    if (shortTimerRef.current) clearTimeout(shortTimerRef.current);
+    shortTimerRef.current = setTimeout(() => {
+      const trimmed = rawValue.trim();
+      if (trimmed !== "") {
+        sendAnswer(questionId, trimmed);
+      }
+    }, 450);
+  };
+
+  const handleSaveShortNow = (questionId) => {
+    if (shortTimerRef.current) clearTimeout(shortTimerRef.current);
+    const trimmed = (shortDrafts[questionId] ?? "").trim();
+    if (trimmed === "") {
+      toast.error("Please enter an answer");
+      return;
+    }
+    sendAnswer(questionId, trimmed);
+  };
+
+  const handleToggleFlag = (questionId) => {
+    setFlaggedQuestions((prev) => {
+      const next = new Set(prev);
+      if (next.has(questionId)) {
+        next.delete(questionId);
+      } else {
+        next.add(questionId);
+      }
+      return next;
+    });
+  };
+
+  const handleConfirmEarlySubmit = async () => {
+    const qId = quizEvent?.ID ?? quizEvent?.id;
+    setSubmittingEarly(true);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "submit_quiz", payload: {} }));
+      return;
+    }
+    if (!qId) {
+      setSubmittingEarly(false);
+      toast.error("Missing quiz ID");
+      return;
+    }
+    try {
+      await quizAPI.submitQuiz(qId);
+      setSubmitted(true);
+      setSubmitModalOpen(false);
+      toast.success("Quiz submitted! Waiting for host to finalize results.");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Failed to submit quiz"));
+    } finally {
+      setSubmittingEarly(false);
+    }
   };
 
   const handleLeaveQuiz = () => {
@@ -521,19 +787,62 @@ export default function TakeQuiz() {
     );
   }
 
-  const questions = Array.isArray(quizJson?.questions) ? quizJson.questions : [];
   const activeQuestion = questions[currentIndex] || null;
   const answeredCount = questions.filter((q) => {
     const val = answers[q.id];
     if (Array.isArray(val)) return val.length > 0;
     return val !== undefined && val !== null && val !== "";
   }).length;
+  const flaggedCount = questions.filter((q) => flaggedQuestions.has(q.id)).length;
+  const unansweredCount = Math.max(0, questions.length - answeredCount);
 
   const timerDanger = secondsLeft !== null && secondsLeft <= 15;
   const timerWarn = secondsLeft !== null && secondsLeft > 15 && secondsLeft <= 60;
 
+  const handleProtectedClipboard = (e) => {
+    if (settings.disable_copy_paste && quizStarted && !quizPaused && !submitted && !endedData) {
+      e.preventDefault();
+      toast.warning("Copy/cut is disabled for this quiz.");
+    }
+  };
+
   return (
     <PageShell maxWidth="max-w-4xl">
+      {announcementBanner && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-950">
+          <div className="flex items-center gap-2.5">
+            <Megaphone className="h-4 w-4 shrink-0 text-indigo-600" />
+            <div>
+              <span className="font-semibold">
+                {announcementBanner.sender || "Host"}:
+              </span>{" "}
+              {announcementBanner.message}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAnnouncementBanner(null)}
+            className="rounded p-1 text-indigo-500 hover:bg-indigo-100"
+            title="Dismiss announcement"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {submitted && (
+        <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+          <Lock className="h-4 w-4 shrink-0 text-emerald-600" />
+          Submitted &middot; Waiting for host to finalize results. Your answers are locked.
+        </div>
+      )}
+
+      {pacingMode === "host_paced" && (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
+          Host-paced mode: Instructor controls the active question.
+        </div>
+      )}
+
       {/* Header Bar */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
         <div>
@@ -553,10 +862,18 @@ export default function TakeQuiz() {
             <span>
               Answered {answeredCount} of {questions.length}
             </span>
+            {flaggedCount > 0 && (
+              <>
+                <span>&middot;</span>
+                <span className="font-medium text-amber-700">
+                  {flaggedCount} flagged
+                </span>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <div
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold ${
               timerDanger
@@ -569,6 +886,17 @@ export default function TakeQuiz() {
             <Clock className="h-4 w-4" />
             {formatClock(secondsLeft)}
           </div>
+          {!submitted && (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={quizPaused}
+              onClick={() => setSubmitModalOpen(true)}
+            >
+              <Send className="h-3.5 w-3.5" />
+              Submit Quiz
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={handleLeaveQuiz}>
             <LogOut className="h-4 w-4" />
             Leave
@@ -586,22 +914,32 @@ export default function TakeQuiz() {
               : val !== undefined && val !== null && val !== "";
             const isCurrent = idx === currentIndex;
             const isSynced = ackMap[q.id];
+            const isFlagged = flaggedQuestions.has(q.id);
+            const isHostLocked = pacingMode === "host_paced";
 
             return (
               <button
                 key={q.id}
                 type="button"
-                onClick={() => setCurrentIndex(idx)}
-                className={`flex h-9 min-w-[2.25rem] items-center justify-center gap-1 rounded-lg border px-2 text-xs font-semibold transition ${
+                disabled={isHostLocked}
+                onClick={() => {
+                  if (!isHostLocked) setCurrentIndex(idx);
+                }}
+                className={`relative flex h-9 min-w-[2.25rem] items-center justify-center gap-1 rounded-lg border px-2 text-xs font-semibold transition ${
                   isCurrent
                     ? "border-indigo-600 bg-indigo-600 text-white shadow-xs"
+                    : isFlagged
+                    ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
                     : isAnswered
                     ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                     : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
+                } ${isHostLocked ? "cursor-default opacity-80" : ""}`}
               >
                 <span>{idx + 1}</span>
-                {isAnswered && isSynced && !isCurrent && (
+                {isFlagged && (
+                  <Flag className="h-3 w-3 fill-current text-amber-500" />
+                )}
+                {!isFlagged && isAnswered && isSynced && !isCurrent && (
                   <Check className="h-3 w-3" />
                 )}
               </button>
@@ -618,17 +956,46 @@ export default function TakeQuiz() {
           </CardBody>
         </Card>
       ) : (
-        <Card>
+        <Card
+          onCopy={handleProtectedClipboard}
+          onCut={handleProtectedClipboard}
+          onContextMenu={handleProtectedClipboard}
+          className={settings.disable_copy_paste && !submitted ? "select-none" : ""}
+        >
           <CardHeader className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 Question {currentIndex + 1} of {questions.length}
               </span>
-              <Badge variant="default">{activeQuestion.type.toUpperCase()}</Badge>
+              <Badge variant="default">
+                {activeQuestion.type.replace("_", " ").toUpperCase()}
+              </Badge>
               <Badge variant="active">{activeQuestion.points || 1} pts</Badge>
+              {Number(activeQuestion.negative_points) > 0 && (
+                <Badge variant="paused">
+                  -{activeQuestion.negative_points} wrong
+                </Badge>
+              )}
             </div>
-            <div className="text-xs font-medium">
-              {ackMap[activeQuestion.id] ? (
+            <div className="flex items-center gap-3 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => handleToggleFlag(activeQuestion.id)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+                  flaggedQuestions.has(activeQuestion.id)
+                    ? "border-amber-300 bg-amber-50 text-amber-800"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <Flag className="h-3.5 w-3.5" />
+                {flaggedQuestions.has(activeQuestion.id) ? "Flagged" : "Flag"}
+              </button>
+              {submitted ? (
+                <span className="inline-flex items-center gap-1 text-emerald-700">
+                  <Lock className="h-3.5 w-3.5" />
+                  Locked
+                </span>
+              ) : ackMap[activeQuestion.id] ? (
                 <span className="inline-flex items-center gap-1 text-emerald-600">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Saved
@@ -649,9 +1016,12 @@ export default function TakeQuiz() {
               />
             </div>
 
-            {activeQuestion.type === "mcq" && (
+            {(activeQuestion.type === "mcq" || activeQuestion.type === "true_false") && (
               <div className="space-y-2.5">
-                {(activeQuestion.options || []).map((opt, oIdx) => {
+                {(activeQuestion.options?.length
+                  ? activeQuestion.options
+                  : [{ option: "True" }, { option: "False" }]
+                ).map((opt, oIdx) => {
                   const selectedArr = Array.isArray(answers[activeQuestion.id])
                     ? answers[activeQuestion.id]
                     : [];
@@ -661,7 +1031,7 @@ export default function TakeQuiz() {
                     <button
                       key={`${activeQuestion.id}-${oIdx}`}
                       type="button"
-                      disabled={quizPaused}
+                      disabled={quizPaused || submitted}
                       onClick={() =>
                         handleSelectMcq(activeQuestion.id, opt.option)
                       }
@@ -706,7 +1076,7 @@ export default function TakeQuiz() {
                     <button
                       key={`${activeQuestion.id}-${oIdx}`}
                       type="button"
-                      disabled={quizPaused}
+                      disabled={quizPaused || submitted}
                       onClick={() =>
                         handleToggleMsq(activeQuestion.id, opt.option)
                       }
@@ -741,7 +1111,7 @@ export default function TakeQuiz() {
                     label="Numeric Answer"
                     type="number"
                     step="any"
-                    disabled={quizPaused}
+                    disabled={quizPaused || submitted}
                     placeholder="Enter a numeric value"
                     value={
                       numericDrafts[activeQuestion.id] ??
@@ -757,7 +1127,7 @@ export default function TakeQuiz() {
                 <Button
                   type="button"
                   variant="primary"
-                  disabled={quizPaused}
+                  disabled={quizPaused || submitted}
                   onClick={() => handleSaveNumericNow(activeQuestion.id)}
                 >
                   Save Answer
@@ -765,32 +1135,128 @@ export default function TakeQuiz() {
               </div>
             )}
 
-            <div className="flex items-center justify-between border-t border-slate-100 pt-4">
+            {activeQuestion.type === "short_answer" && (
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <Input
+                    label="Short Answer"
+                    type="text"
+                    disabled={quizPaused || submitted}
+                    placeholder="Type your response..."
+                    value={
+                      shortDrafts[activeQuestion.id] ??
+                      (typeof answers[activeQuestion.id] === "string"
+                        ? answers[activeQuestion.id]
+                        : "")
+                    }
+                    onChange={(e) =>
+                      handleShortChange(activeQuestion.id, e.target.value)
+                    }
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={quizPaused || submitted}
+                  onClick={() => handleSaveShortNow(activeQuestion.id)}
+                >
+                  Save Answer
+                </Button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
               <Button
                 variant="outline"
-                disabled={quizPaused || currentIndex === 0}
+                disabled={quizPaused || pacingMode === "host_paced" || currentIndex === 0}
                 onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
               >
                 <ChevronLeft className="h-4 w-4" />
                 Previous
               </Button>
               <span className="text-xs text-slate-500">
-                Answers save automatically until the host ends the quiz
+                {pacingMode === "host_paced"
+                  ? "Host controls navigation"
+                  : submitted
+                  ? "Answers locked after submission"
+                  : "Use Left/Right arrow keys to navigate"}
               </span>
-              <Button
-                variant="primary"
-                disabled={quizPaused || currentIndex >= questions.length - 1}
-                onClick={() =>
-                  setCurrentIndex((i) => Math.min(questions.length - 1, i + 1))
-                }
-              >
-                Next
-                <ChevronRight className="h-4 w-4" />
-              </Button>
+              {currentIndex >= questions.length - 1 && !submitted ? (
+                <Button
+                  variant="primary"
+                  disabled={quizPaused}
+                  onClick={() => setSubmitModalOpen(true)}
+                >
+                  <Send className="h-4 w-4" />
+                  Submit Quiz Early
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  disabled={
+                    quizPaused ||
+                    pacingMode === "host_paced" ||
+                    currentIndex >= questions.length - 1
+                  }
+                  onClick={() =>
+                    setCurrentIndex((i) => Math.min(questions.length - 1, i + 1))
+                  }
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              )}
             </div>
           </CardBody>
         </Card>
       )}
+
+      <Modal
+        open={submitModalOpen}
+        onClose={() => {
+          if (!submittingEarly) setSubmitModalOpen(false);
+        }}
+        title="Submit Quiz Now?"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            Once submitted, your answers are finalized and locked until the host ends the quiz and publishes results.
+          </p>
+          <div className="grid grid-cols-3 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-center">
+            <div>
+              <p className="text-lg font-bold text-emerald-700">{answeredCount}</p>
+              <p className="text-xs text-slate-500">Answered</p>
+            </div>
+            <div>
+              <p className="text-lg font-bold text-amber-700">{flaggedCount}</p>
+              <p className="text-xs text-slate-500">Flagged</p>
+            </div>
+            <div>
+              <p className="text-lg font-bold text-slate-700">{unansweredCount}</p>
+              <p className="text-xs text-slate-500">Unanswered</p>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={submittingEarly}
+              onClick={() => setSubmitModalOpen(false)}
+            >
+              Keep Reviewing
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              loading={submittingEarly}
+              onClick={handleConfirmEarlySubmit}
+            >
+              <Send className="h-4 w-4" />
+              Confirm & Submit
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {quizPaused && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md">

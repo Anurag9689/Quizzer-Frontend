@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AlertCircle, ArrowRight, QrCode } from "lucide-react";
+import { AlertCircle, ArrowRight, Lock, QrCode } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage, quizAPI } from "@/services/api";
 import PageShell from "@/components/layout/PageShell";
@@ -15,12 +15,14 @@ export default function JoinQuiz() {
   const initialCode = (searchParams.get("code") || "").trim();
 
   const [channelCode, setChannelCode] = useState(initialCode);
+  const [passcode, setPasscode] = useState("");
+  const [showPasscode, setShowPasscode] = useState(false);
   const [joining, setJoining] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const autoJoinedRef = useRef(false);
 
   const attemptJoin = useCallback(
-    async (rawCode) => {
+    async (rawCode, rawPass = "") => {
       const code = (rawCode || "").trim();
       if (!code) {
         setErrorMsg("Please enter a valid channel code.");
@@ -30,7 +32,7 @@ export default function JoinQuiz() {
       setJoining(true);
       setErrorMsg("");
       try {
-        const res = await quizAPI.joinQuiz(code);
+        const res = await quizAPI.joinQuiz(code, rawPass.trim());
         const quizEvent = res.data?.quiz_event;
         const quizJson = res.data?.quiz_json;
         const quizId = quizEvent?.ID ?? quizEvent?.id;
@@ -46,6 +48,10 @@ export default function JoinQuiz() {
           state: { quizEvent, quizJson },
         });
       } catch (err) {
+        const respData = err?.response?.data;
+        if (respData?.passcode_required) {
+          setShowPasscode(true);
+        }
         const msg = getErrorMessage(
           err,
           "Could not join quiz. Check the channel code and try again."
@@ -62,13 +68,13 @@ export default function JoinQuiz() {
   useEffect(() => {
     if (initialCode && !autoJoinedRef.current) {
       autoJoinedRef.current = true;
-      attemptJoin(initialCode);
+      attemptJoin(initialCode, "");
     }
   }, [initialCode, attemptJoin]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    attemptJoin(channelCode);
+    attemptJoin(channelCode, passcode);
   };
 
   return (
@@ -105,8 +111,27 @@ export default function JoinQuiz() {
                 value={channelCode}
                 onChange={(e) => setChannelCode(e.target.value)}
                 required
-                autoFocus
+                autoFocus={!showPasscode}
               />
+
+              {showPasscode ? (
+                <Input
+                  label="Room Passcode"
+                  placeholder="Enter host passcode"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  autoFocus
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowPasscode(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:underline"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Room requires a passcode?
+                </button>
+              )}
 
               <Button type="submit" variant="primary" fullWidth>
                 Enter Quiz Lobby
