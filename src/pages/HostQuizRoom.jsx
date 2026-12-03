@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
-import { Copy, Play, RefreshCw, Square, Timer, UserX, Users } from "lucide-react";
+import { Copy, Pause, Play, RefreshCw, Shield, Square, Timer, UserX, Users } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { getErrorMessage, quizAPI } from "@/services/api";
@@ -10,12 +10,14 @@ import PageShell from "@/components/layout/PageShell";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import Button from "@/components/ui/Button";
 import Badge from "@/components/ui/Badge";
+import Input from "@/components/ui/Input";
+import Modal from "@/components/ui/Modal";
 import Spinner from "@/components/ui/Spinner";
 
 export default function HostQuizRoom() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { token } = useAuth();
+  const { currentUser, token } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [quizEvent, setQuizEvent] = useState(null);
@@ -25,9 +27,14 @@ export default function HostQuizRoom() {
   const [answerFeed, setAnswerFeed] = useState([]);
   const [studentProgress, setStudentProgress] = useState({});
   const [quizStarted, setQuizStarted] = useState(false);
+  const [quizPaused, setQuizPaused] = useState(false);
+  const [pauseReason, setPauseReason] = useState("");
+  const [pausedRemainingMs, setPausedRemainingMs] = useState(0);
   const [endTimeMs, setEndTimeMs] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [pauseModalOpen, setPauseModalOpen] = useState(false);
+  const [pauseNoteInput, setPauseNoteInput] = useState("");
 
   const wsRef = useRef(null);
 
@@ -37,7 +44,23 @@ export default function HostQuizRoom() {
       const data = res.data;
       setQuizEvent(data.quiz_event);
       setQuizJson(data.quiz_json);
-      setQuizStarted(Boolean(data.quiz_started || data.quiz_event?.status === "active"));
+      setQuizStarted(
+        Boolean(
+          data.quiz_started ||
+            data.quiz_event?.status === "active" ||
+            data.quiz_event?.status === "paused"
+        )
+      );
+      setQuizPaused(
+        Boolean(data.quiz_paused || data.quiz_event?.status === "paused")
+      );
+      if (data.pause_reason) setPauseReason(data.pause_reason);
+      if (data.remaining_ms) {
+        setPausedRemainingMs(data.remaining_ms);
+        if (data.quiz_paused) {
+          setSecondsLeft(Math.max(0, Math.ceil(data.remaining_ms / 1000)));
+        }
+      }
       if (data.end_time) setEndTimeMs(data.end_time);
 
       if (data.quiz_event?.status === "completed") {
@@ -81,12 +104,41 @@ export default function HostQuizRoom() {
           toast.error(msg.error || "WebSocket error");
         } else if (msg.type === "room_joined") {
           setQuizStarted(Boolean(msg.quiz_started));
+          setQuizPaused(Boolean(msg.quiz_paused));
+          if (msg.pause_reason) setPauseReason(msg.pause_reason);
+          if (msg.end_time) setEndTimeMs(msg.end_time);
+          if (msg.remaining_ms) {
+            setPausedRemainingMs(msg.remaining_ms);
+            if (msg.quiz_paused) {
+              setSecondsLeft(Math.max(0, Math.ceil(msg.remaining_ms / 1000)));
+            }
+          }
         } else if (msg.type === "students_update") {
           setStudents(Array.isArray(msg.students) ? msg.students : []);
         } else if (msg.type === "start_quiz_event") {
           setQuizStarted(true);
+          setQuizPaused(Boolean(msg.payload?.paused));
+          if (msg.payload?.pause_reason) setPauseReason(msg.payload.pause_reason);
           if (msg.payload?.end_time) setEndTimeMs(msg.payload.end_time);
-          toast.success("Quiz started! Timer is running.");
+          if (msg.payload?.remaining_ms && msg.payload?.paused) {
+            setPausedRemainingMs(msg.payload.remaining_ms);
+            setSecondsLeft(Math.max(0, Math.ceil(msg.payload.remaining_ms / 1000)));
+          } else {
+            toast.success("Quiz started! Timer is running.");
+          }
+        } else if (msg.type === "pause_quiz_event") {
+          setQuizPaused(true);
+          setPauseReason(msg.payload?.reason || "");
+          const rem = msg.payload?.remaining_ms || 0;
+          setPausedRemainingMs(rem);
+          setSecondsLeft(Math.max(0, Math.ceil(rem / 1000)));
+          toast.warning("Quiz paused");
+        } else if (msg.type === "resume_quiz_event") {
+          setQuizPaused(false);
+          setPauseReason("");
+          setPausedRemainingMs(0);
+          if (msg.payload?.end_time) setEndTimeMs(msg.payload.end_time);
+          toast.success("Quiz resumed");
         } else if (msg.type === "answer_update") {
           setStudentProgress((prev) => ({
             ...prev,
@@ -122,7 +174,14 @@ export default function HostQuizRoom() {
   }, [quizEvent?.channel_code, quizEvent?.status, token, id, navigate]);
 
   useEffect(() => {
-    if (!quizStarted || !endTimeMs) return;
+    if (!quizStarted) return;
+    if (quizPaused) {
+      if (pausedRemainingMs > 0) {
+        setSecondsLeft(Math.max(0, Math.ceil(pausedRemainingMs / 1000)));
+      }
+      return;
+    }
+    if (!endTimeMs) return;
     const updateTimer = () => {
       const rem = Math.max(0, Math.ceil((endTimeMs - Date.now()) / 1000));
       setSecondsLeft(rem);
@@ -130,7 +189,7 @@ export default function HostQuizRoom() {
     updateTimer();
     const timer = setInterval(updateTimer, 500);
     return () => clearInterval(timer);
-  }, [quizStarted, endTimeMs]);
+  }, [quizStarted, quizPaused, pausedRemainingMs, endTimeMs]);
 
   const handleRefreshStudents = () => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -154,10 +213,52 @@ export default function HostQuizRoom() {
     try {
       const res = await quizAPI.startQuiz(id);
       setQuizStarted(true);
+      setQuizPaused(false);
       if (res.data?.end_time) setEndTimeMs(res.data.end_time);
       toast.success("Quiz started for all connected participants!");
     } catch (err) {
       toast.error(getErrorMessage(err, "Failed to start quiz"));
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleConfirmPause = async (e) => {
+    e.preventDefault();
+    setActionLoading(true);
+    try {
+      const res = await quizAPI.pauseQuiz(id, pauseNoteInput.trim());
+      setQuizPaused(true);
+      setPauseReason(res.data?.reason || pauseNoteInput.trim());
+      const rem = res.data?.remaining_ms || 0;
+      setPausedRemainingMs(rem);
+      setSecondsLeft(Math.max(0, Math.ceil(rem / 1000)));
+      setPauseModalOpen(false);
+      setPauseNoteInput("");
+      toast.warning("Quiz paused. All student screens are locked.");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Failed to pause quiz"));
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleResumeQuiz = async () => {
+    setActionLoading(true);
+    try {
+      const res = await quizAPI.resumeQuiz(id);
+      if (res.data?.status === "quiz finalized") {
+        toast.success("Quiz timer expired and results published!");
+        navigate(`/teacher/quiz/${id}/results`);
+        return;
+      }
+      setQuizPaused(false);
+      setPauseReason("");
+      setPausedRemainingMs(0);
+      if (res.data?.end_time) setEndTimeMs(res.data.end_time);
+      toast.success("Quiz resumed for all participants!");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Failed to resume quiz"));
     } finally {
       setActionLoading(false);
     }
@@ -211,18 +312,46 @@ export default function HostQuizRoom() {
   const channelCode = quizEvent.channel_code || "";
   const joinUrl = `${window.location.origin}/student/join?code=${encodeURIComponent(channelCode)}`;
   const totalQuestions = quizJson?.questions?.length || 0;
+  const isAdminCoHost =
+    currentUser?.user_type === "admin" &&
+    quizEvent.user_id !== (currentUser?.ID ?? currentUser?.id);
 
   return (
     <PageShell>
+      {quizPaused && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-sm text-orange-900">
+          <div>
+            <span className="font-bold">Quiz is currently paused.</span> Student timers are frozen and answers are locked.
+            {pauseReason && (
+              <span className="ml-2 text-orange-700">Reason: &ldquo;{pauseReason}&rdquo;</span>
+            )}
+          </div>
+          <Button size="sm" onClick={handleResumeQuiz} disabled={actionLoading}>
+            <Play className="h-3.5 w-3.5" />
+            Resume Now
+          </Button>
+        </div>
+      )}
+
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-bold text-slate-900">
               {quizEvent.quiz_event_name}
             </h1>
-            <Badge variant={quizStarted ? "active" : "pending"}>
-              {quizStarted ? "live" : "lobby"}
+            <Badge
+              variant={
+                quizPaused ? "paused" : quizStarted ? "active" : "pending"
+              }
+            >
+              {quizPaused ? "paused" : quizStarted ? "live" : "lobby"}
             </Badge>
+            {isAdminCoHost && (
+              <Badge variant="admin">
+                <Shield className="mr-1 h-3 w-3" />
+                Co-Host (Admin)
+              </Badge>
+            )}
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                 wsConnected
@@ -245,10 +374,17 @@ export default function HostQuizRoom() {
 
         <div className="flex flex-wrap items-center gap-2">
           {secondsLeft !== null && (
-            <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-bold text-indigo-700">
+            <div
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-bold ${
+                quizPaused
+                  ? "border-orange-300 bg-orange-50 text-orange-800"
+                  : "border-indigo-200 bg-indigo-50 text-indigo-700"
+              }`}
+            >
               <Timer className="h-4 w-4" />
               {Math.floor(secondsLeft / 60)}:
               {String(secondsLeft % 60).padStart(2, "0")}
+              {quizPaused && <span className="text-xs">(Paused)</span>}
             </div>
           )}
 
@@ -258,14 +394,32 @@ export default function HostQuizRoom() {
               Start Quiz
             </Button>
           ) : (
-            <Button
-              variant="destructive"
-              onClick={handleEndQuiz}
-              disabled={actionLoading}
-            >
-              <Square className="h-4 w-4" />
-              End Quiz & Grade
-            </Button>
+            <>
+              {quizPaused ? (
+                <Button onClick={handleResumeQuiz} disabled={actionLoading}>
+                  <Play className="h-4 w-4" />
+                  Resume Quiz
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  onClick={() => setPauseModalOpen(true)}
+                  disabled={actionLoading}
+                  className="border-orange-300 text-orange-700 hover:bg-orange-50"
+                >
+                  <Pause className="h-4 w-4" />
+                  Pause Quiz
+                </Button>
+              )}
+              <Button
+                variant="destructive"
+                onClick={handleEndQuiz}
+                disabled={actionLoading}
+              >
+                <Square className="h-4 w-4" />
+                End Quiz & Grade
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -402,6 +556,42 @@ export default function HostQuizRoom() {
           </CardBody>
         </Card>
       </div>
+
+      <Modal
+        open={pauseModalOpen}
+        onClose={() => setPauseModalOpen(false)}
+        title="Pause Live Quiz"
+      >
+        <form onSubmit={handleConfirmPause} className="space-y-4">
+          <p className="text-sm text-slate-600">
+            Pausing immediately freezes the countdown timer and locks every connected student&apos;s screen until you resume.
+          </p>
+          <Input
+            label="Announcement / Reason (optional)"
+            placeholder="e.g. Clarifying formula on Question 2..."
+            value={pauseNoteInput}
+            onChange={(e) => setPauseNoteInput(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPauseModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={actionLoading}
+              className="bg-orange-600 hover:bg-orange-700"
+            >
+              <Pause className="h-4 w-4" />
+              Pause for Everyone
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </PageShell>
   );
 }

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   LogOut,
+  PauseCircle,
   Trophy,
   Wifi,
   WifiOff,
@@ -22,6 +23,7 @@ import Button from "@/components/ui/Button";
 import Badge from "@/components/ui/Badge";
 import Input from "@/components/ui/Input";
 import Spinner from "@/components/ui/Spinner";
+import RichContentRenderer from "@/components/editor/RichContentRenderer";
 
 function formatClock(totalSeconds) {
   if (totalSeconds === null || totalSeconds === undefined) return "--:--";
@@ -42,8 +44,16 @@ export default function TakeQuiz() {
 
   const [wsConnected, setWsConnected] = useState(false);
   const [quizStarted, setQuizStarted] = useState(
-    Boolean(location.state?.quizEvent?.status === "active")
+    Boolean(
+      location.state?.quizEvent?.status === "active" ||
+        location.state?.quizEvent?.status === "paused"
+    )
   );
+  const [quizPaused, setQuizPaused] = useState(
+    Boolean(location.state?.quizEvent?.status === "paused")
+  );
+  const [pauseReason, setPauseReason] = useState("");
+  const [pausedRemainingMs, setPausedRemainingMs] = useState(0);
   const [endTimeMs, setEndTimeMs] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(null);
 
@@ -69,7 +79,10 @@ export default function TakeQuiz() {
       if (initialEvent && initialJson) {
         setQuizEvent(initialEvent);
         setQuizJson(initialJson);
-        setQuizStarted(initialEvent.status === "active");
+        setQuizStarted(
+          initialEvent.status === "active" || initialEvent.status === "paused"
+        );
+        setQuizPaused(initialEvent.status === "paused");
         setLoading(false);
         return;
       }
@@ -80,7 +93,8 @@ export default function TakeQuiz() {
         const qj = res.data?.quiz_json;
         setQuizEvent(ev);
         setQuizJson(qj);
-        setQuizStarted(ev?.status === "active");
+        setQuizStarted(ev?.status === "active" || ev?.status === "paused");
+        setQuizPaused(ev?.status === "paused");
         if (ev?.status === "completed") {
           const qId = ev.ID ?? ev.id;
           if (qId) {
@@ -131,22 +145,65 @@ export default function TakeQuiz() {
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === "error") {
-          toast.error(msg.error || "WebSocket error");
+          if (msg.code === "QUIZ_PAUSED") {
+            setQuizPaused(true);
+            toast.warning(msg.error || "Quiz is paused by the host.");
+          } else {
+            toast.error(msg.error || "WebSocket error");
+          }
         } else if (msg.type === "room_joined") {
           setQuizStarted(Boolean(msg.quiz_started));
+          setQuizPaused(Boolean(msg.quiz_paused));
+          if (msg.pause_reason) setPauseReason(msg.pause_reason);
+          if (msg.end_time) setEndTimeMs(msg.end_time);
+          if (msg.remaining_ms) {
+            setPausedRemainingMs(msg.remaining_ms);
+            if (msg.quiz_paused) {
+              setSecondsLeft(Math.max(0, Math.ceil(msg.remaining_ms / 1000)));
+            }
+          }
           if (msg.quiz_ended && msg.quiz_id) {
             navigate(`/quiz/${msg.quiz_id}/results`, { replace: true });
           }
         } else if (msg.type === "start_quiz_event") {
           setQuizStarted(true);
-          setQuizEvent((prev) => (prev ? { ...prev, status: "active" } : prev));
+          const pausedState = Boolean(msg.payload?.paused);
+          setQuizPaused(pausedState);
+          setPauseReason(msg.payload?.pause_reason || "");
+          setQuizEvent((prev) =>
+            prev
+              ? { ...prev, status: pausedState ? "paused" : "active" }
+              : prev
+          );
           if (msg.payload?.quiz_json) {
             setQuizJson(msg.payload.quiz_json);
           }
           if (msg.payload?.end_time) {
             setEndTimeMs(msg.payload.end_time);
           }
-          toast.success("Quiz started! Good luck.");
+          if (pausedState && msg.payload?.remaining_ms) {
+            setPausedRemainingMs(msg.payload.remaining_ms);
+            setSecondsLeft(Math.max(0, Math.ceil(msg.payload.remaining_ms / 1000)));
+          } else {
+            toast.success("Quiz started! Good luck.");
+          }
+        } else if (msg.type === "pause_quiz_event") {
+          setQuizPaused(true);
+          setPauseReason(msg.payload?.reason || "");
+          const rem = msg.payload?.remaining_ms || 0;
+          setPausedRemainingMs(rem);
+          setSecondsLeft(Math.max(0, Math.ceil(rem / 1000)));
+          setQuizEvent((prev) => (prev ? { ...prev, status: "paused" } : prev));
+          toast.warning("Quiz paused by the host.");
+        } else if (msg.type === "resume_quiz_event") {
+          setQuizPaused(false);
+          setPauseReason("");
+          setPausedRemainingMs(0);
+          setQuizEvent((prev) => (prev ? { ...prev, status: "active" } : prev));
+          if (msg.payload?.end_time) {
+            setEndTimeMs(msg.payload.end_time);
+          }
+          toast.success("Quiz resumed! You can continue answering.");
         } else if (msg.type === "answer_ack") {
           setAckMap((prev) => ({
             ...prev,
@@ -189,7 +246,14 @@ export default function TakeQuiz() {
 
   // Synchronized countdown timer
   useEffect(() => {
-    if (!quizStarted || !endTimeMs || endedData) return;
+    if (!quizStarted || endedData) return;
+    if (quizPaused) {
+      if (pausedRemainingMs > 0) {
+        setSecondsLeft(Math.max(0, Math.ceil(pausedRemainingMs / 1000)));
+      }
+      return;
+    }
+    if (!endTimeMs) return;
 
     const updateTick = () => {
       const remaining = Math.max(0, Math.ceil((endTimeMs - Date.now()) / 1000));
@@ -199,27 +263,34 @@ export default function TakeQuiz() {
     updateTick();
     const timer = setInterval(updateTick, 500);
     return () => clearInterval(timer);
-  }, [quizStarted, endTimeMs, endedData]);
+  }, [quizStarted, quizPaused, pausedRemainingMs, endTimeMs, endedData]);
 
-  const sendAnswer = useCallback((questionId, answerValue) => {
-    setAnswers((prev) => ({ ...prev, [questionId]: answerValue }));
-    setAckMap((prev) => ({ ...prev, [questionId]: false }));
+  const sendAnswer = useCallback(
+    (questionId, answerValue) => {
+      if (quizPaused) {
+        toast.warning("Quiz is currently paused. Wait for the host to resume.");
+        return;
+      }
+      setAnswers((prev) => ({ ...prev, [questionId]: answerValue }));
+      setAckMap((prev) => ({ ...prev, [questionId]: false }));
 
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      toast.error("Connection lost. Waiting to reconnect before saving.");
-      return;
-    }
-    ws.send(
-      JSON.stringify({
-        type: "answer",
-        payload: {
-          question_id: questionId,
-          answer: answerValue,
-        },
-      })
-    );
-  }, []);
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        toast.error("Connection lost. Waiting to reconnect before saving.");
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: "answer",
+          payload: {
+            question_id: questionId,
+            answer: answerValue,
+          },
+        })
+      );
+    },
+    [quizPaused]
+  );
 
   const handleSelectMcq = (questionId, optionText) => {
     sendAnswer(questionId, [optionText]);
@@ -570,10 +641,13 @@ export default function TakeQuiz() {
             </div>
           </CardHeader>
 
-          <CardBody className="space-y-6">
-            <h2 className="text-lg font-semibold leading-snug text-slate-900">
-              {activeQuestion.text}
-            </h2>
+          <CardBody className={`space-y-6 ${quizPaused ? "pointer-events-none select-none opacity-15 blur-sm" : ""}`}>
+            <div className="text-base font-medium leading-relaxed text-slate-900">
+              <RichContentRenderer
+                html={activeQuestion.content_html}
+                text={activeQuestion.text}
+              />
+            </div>
 
             {activeQuestion.type === "mcq" && (
               <div className="space-y-2.5">
@@ -587,6 +661,7 @@ export default function TakeQuiz() {
                     <button
                       key={`${activeQuestion.id}-${oIdx}`}
                       type="button"
+                      disabled={quizPaused}
                       onClick={() =>
                         handleSelectMcq(activeQuestion.id, opt.option)
                       }
@@ -607,7 +682,9 @@ export default function TakeQuiz() {
                           <span className="h-2 w-2 rounded-full bg-white" />
                         )}
                       </span>
-                      <span>{opt.option}</span>
+                      <div className="min-w-0 flex-1">
+                        <RichContentRenderer html={opt.html} text={opt.option} />
+                      </div>
                     </button>
                   );
                 })}
@@ -629,6 +706,7 @@ export default function TakeQuiz() {
                     <button
                       key={`${activeQuestion.id}-${oIdx}`}
                       type="button"
+                      disabled={quizPaused}
                       onClick={() =>
                         handleToggleMsq(activeQuestion.id, opt.option)
                       }
@@ -647,7 +725,9 @@ export default function TakeQuiz() {
                       >
                         {isSelected && <Check className="h-3.5 w-3.5" />}
                       </span>
-                      <span>{opt.option}</span>
+                      <div className="min-w-0 flex-1">
+                        <RichContentRenderer html={opt.html} text={opt.option} />
+                      </div>
                     </button>
                   );
                 })}
@@ -661,6 +741,7 @@ export default function TakeQuiz() {
                     label="Numeric Answer"
                     type="number"
                     step="any"
+                    disabled={quizPaused}
                     placeholder="Enter a numeric value"
                     value={
                       numericDrafts[activeQuestion.id] ??
@@ -676,6 +757,7 @@ export default function TakeQuiz() {
                 <Button
                   type="button"
                   variant="primary"
+                  disabled={quizPaused}
                   onClick={() => handleSaveNumericNow(activeQuestion.id)}
                 >
                   Save Answer
@@ -686,7 +768,7 @@ export default function TakeQuiz() {
             <div className="flex items-center justify-between border-t border-slate-100 pt-4">
               <Button
                 variant="outline"
-                disabled={currentIndex === 0}
+                disabled={quizPaused || currentIndex === 0}
                 onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -697,7 +779,7 @@ export default function TakeQuiz() {
               </span>
               <Button
                 variant="primary"
-                disabled={currentIndex >= questions.length - 1}
+                disabled={quizPaused || currentIndex >= questions.length - 1}
                 onClick={() =>
                   setCurrentIndex((i) => Math.min(questions.length - 1, i + 1))
                 }
@@ -708,6 +790,34 @@ export default function TakeQuiz() {
             </div>
           </CardBody>
         </Card>
+      )}
+
+      {quizPaused && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-orange-300 bg-white p-8 text-center shadow-2xl">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-orange-100 text-orange-600">
+              <PauseCircle className="h-8 w-8" />
+            </div>
+            <div>
+              <Badge variant="paused">Quiz Paused</Badge>
+              <h2 className="mt-2 text-2xl font-bold text-slate-900">
+                Quiz Paused by Host
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Your answers are safely preserved and inputs are locked until the host resumes.
+              </p>
+            </div>
+            {pauseReason && (
+              <div className="rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2.5 text-sm font-medium text-orange-800">
+                {pauseReason}
+              </div>
+            )}
+            <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 font-mono text-base font-bold text-slate-800">
+              <Clock className="h-4 w-4 text-orange-600" />
+              Frozen at {formatClock(secondsLeft)}
+            </div>
+          </div>
+        </div>
       )}
     </PageShell>
   );

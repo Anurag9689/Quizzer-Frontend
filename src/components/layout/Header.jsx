@@ -70,9 +70,9 @@ export default function Header() {
 
             {currentUser.user_type === "admin" && (
               <Link
-                to="/admin/dashboard"
+                to="/admin/overview"
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                  isActive("/admin/dashboard")
+                  location.pathname.startsWith("/admin")
                     ? "bg-rose-50 text-rose-700"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                 }`}

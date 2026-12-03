@@ -74,15 +74,45 @@ export const quizAPI = {
   createQuiz: (payload) => api.post("/quiz", payload),
   getQuizDetail: (id) => api.get(`/quiz/${id}`),
   startQuiz: (id) => api.post(`/quiz/${id}/start`),
+  pauseQuiz: (id, reason = "") => api.post(`/quiz/${id}/pause`, { reason }),
+  resumeQuiz: (id) => api.post(`/quiz/${id}/resume`),
+  updateQuizSettings: (id, settings) =>
+    api.patch(`/quiz/${id}/settings`, settings),
   endQuiz: (id) => api.post(`/quiz/${id}/end`),
-  getQuizResults: (id) => api.get(`/quiz/${id}/results`),
+  getQuizResults: (id, studentId) =>
+    api.get(
+      studentId ? `/quiz/${id}/results?student_id=${studentId}` : `/quiz/${id}/results`
+    ),
   joinQuiz: (channelCode) =>
     api.post("/quiz/join", { channel_code: channelCode }),
   getStudentResults: () => api.get("/student/results"),
   deleteQuizEvent: (id) => api.delete(`/quiz-event/delete?id=${id}`),
 };
 
+export const mediaAPI = {
+  upload: (file) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    return api.post("/media/upload", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
+  list: () => api.get("/media/list"),
+  delete: (uuid) => api.delete(`/media/${uuid}`),
+};
+
 export const adminAPI = {
+  getOverview: () => api.get("/admin/overview"),
+  getLiveRooms: () => api.get("/admin/rooms/live"),
+  getAuditLogs: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.action) qs.set("action", params.action);
+    const suffix = qs.toString();
+    return api.get(`/admin/audit-logs${suffix ? `?${suffix}` : ""}`);
+  },
+  getUserActivity: (id) => api.get(`/admin/users/${id}/activity`),
+
   getUsers: (includeDeleted = true) =>
     api.get(`/user/list?include_deleted=${includeDeleted}`),
   createUser: (payload) => api.post("/user/create", payload),

@@ -19,7 +19,13 @@ import StudentDashboard from "@/pages/StudentDashboard";
 import JoinQuiz from "@/pages/JoinQuiz";
 import TakeQuiz from "@/pages/TakeQuiz";
 
-import AdminDashboard from "@/pages/AdminDashboard";
+import AdminOverview from "@/pages/admin/AdminOverview";
+import AdminLiveRooms from "@/pages/admin/AdminLiveRooms";
+import AdminPeople from "@/pages/admin/AdminPeople";
+import AdminQuizzes from "@/pages/admin/AdminQuizzes";
+import AdminResults from "@/pages/admin/AdminResults";
+import AdminMedia from "@/pages/admin/AdminMedia";
+import AdminAuditLogs from "@/pages/admin/AdminAuditLogs";
 
 function App() {
   return (
@@ -114,12 +120,64 @@ function App() {
             }
           />
 
-          {/* Admin Console */}
+          {/* Admin Console (Hierarchical) */}
           <Route
             path="/admin/dashboard"
+            element={<Navigate to="/admin/overview" replace />}
+          />
+          <Route
+            path="/admin/overview"
             element={
               <ProtectedRoute allowedRoles={["admin"]}>
-                <AdminDashboard />
+                <AdminOverview />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/live"
+            element={
+              <ProtectedRoute allowedRoles={["admin"]}>
+                <AdminLiveRooms />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/people"
+            element={
+              <ProtectedRoute allowedRoles={["admin"]}>
+                <AdminPeople />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/quizzes"
+            element={
+              <ProtectedRoute allowedRoles={["admin"]}>
+                <AdminQuizzes />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/results"
+            element={
+              <ProtectedRoute allowedRoles={["admin"]}>
+                <AdminResults />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/media"
+            element={
+              <ProtectedRoute allowedRoles={["admin"]}>
+                <AdminMedia />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/audit"
+            element={
+              <ProtectedRoute allowedRoles={["admin"]}>
+                <AdminAuditLogs />
               </ProtectedRoute>
             }
           />
