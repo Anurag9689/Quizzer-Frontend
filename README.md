@@ -43,3 +43,13 @@ npm run dev
 | `npm run build` | Build production bundle into `dist/` |
 | `npm run lint` | Run ESLint across all source files |
 | `npm run preview` | Preview the built production bundle locally |
+
+## Deploying to Vercel
+
+This repository includes [vercel.json](vercel.json) with React Router SPA rewrites (`/(.*) -> /index.html`).
+
+1. Import the repository in **Vercel** (Framework Preset: **Vite**, Build Command: `npm run build`, Output Directory: `dist`).
+2. Set the configurable environment variables under **Project Settings -> Environment Variables**:
+   - `VITE_API_URL` = `https://api.yourdomain.com` (required)
+   - `VITE_WEBSOCKET_URL` = `wss://api.yourdomain.com` (optional; automatically derived from `VITE_API_URL` if omitted)
+3. Redeploy whenever you change Vite `VITE_*` variables (they are embedded at build time).
